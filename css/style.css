@@ -1,0 +1,1786 @@
+/* ===== SUPERVISOR STYLES - style.css ===== */
+
+/* Variables CSS */
+:root {
+    --primary-gradient: linear-gradient(135deg, #6366f1 0%, #8b5cf6 100%);
+    --success-gradient: linear-gradient(135deg, #10b981 0%, #059669 100%);
+    --danger-gradient: linear-gradient(135deg, #ef4444 0%, #dc2626 100%);
+    --warning-gradient: linear-gradient(135deg, #f59e0b 0%, #d97706 100%);
+    --info-gradient: linear-gradient(135deg, #3b82f6 0%, #2563eb 100%);
+    
+    --card-shadow: 0 4px 20px rgba(0, 0, 0, 0.1);
+    --hover-shadow: 0 8px 30px rgba(0, 0, 0, 0.15);
+    --glass-bg: rgba(255, 255, 255, 0.95);
+    --glass-border: rgba(255, 255, 255, 0.2);
+    
+    --text-primary: #1f2937;
+    --text-secondary: #6b7280;
+    --bg-light: #f8fafc;
+    --border-light: #e5e7eb;
+}
+
+/* Base Styles */
+body {
+    background: var(--primary-gradient);
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    font-size: 1rem;
+    line-height: 1.6;
+    color: var(--text-primary);
+    min-height: 100vh;
+    margin: 0;
+    padding: 20px 0;
+}
+
+/* Background Pattern */
+body::before {
+    content: '';
+    position: fixed;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+    background-image: 
+        radial-gradient(circle at 25% 25%, rgba(255, 255, 255, 0.1) 0%, transparent 50%),
+        radial-gradient(circle at 75% 75%, rgba(255, 255, 255, 0.1) 0%, transparent 50%);
+    pointer-events: none;
+    z-index: -1;
+}
+
+/* Container */
+.container {
+    max-width: 1200px;
+    margin: 0 auto;
+    padding: 0 20px;
+}
+
+/* Main Card */
+.main-card {
+    background: var(--glass-bg);
+    backdrop-filter: blur(20px);
+    border-radius: 24px;
+    box-shadow: var(--card-shadow);
+    border: 1px solid var(--glass-border);
+    overflow: hidden;
+    margin-bottom: 2rem;
+    animation: slideInUp 0.6s ease-out;
+}
+
+/* Header Styles */
+.header-section {
+    background: var(--primary-gradient);
+    color: white;
+    padding: 3rem 2rem;
+    text-align: center;
+    position: relative;
+    overflow: hidden;
+}
+
+.header-section::before {
+    content: '';
+    position: absolute;
+    top: -50%;
+    left: -50%;
+    width: 200%;
+    height: 200%;
+    background: repeating-linear-gradient(
+        45deg,
+        transparent,
+        transparent 10px,
+        rgba(255, 255, 255, 0.05) 10px,
+        rgba(255, 255, 255, 0.05) 20px
+    );
+    animation: moveStripes 20s linear infinite;
+}
+
+.header-title {
+    font-weight: 700;
+    font-size: 2.2rem;
+    margin: 0;
+    position: relative;
+    z-index: 1;
+    text-shadow: 0 2px 10px rgba(0,0,0,0.2);
+}
+
+.header-subtitle {
+    font-size: 1.1rem;
+    margin: 0.5rem 0 0 0;
+    opacity: 0.9;
+    position: relative;
+    z-index: 1;
+}
+
+/* Stats Cards */
+.stats-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+    gap: 1.5rem;
+    margin: 2rem 0;
+}
+
+.stat-card {
+    background: white;
+    border-radius: 16px;
+    padding: 2rem;
+    text-align: center;
+    border: 1px solid var(--border-light);
+    transition: all 0.3s ease;
+    box-shadow: 0 2px 10px rgba(0,0,0,0.05);
+}
+
+.stat-card:hover {
+    transform: translateY(-5px);
+    box-shadow: var(--hover-shadow);
+}
+
+.stat-icon {
+    width: 60px;
+    height: 60px;
+    margin: 0 auto 1rem;
+    background: var(--primary-gradient);
+    border-radius: 16px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: white;
+    font-size: 1.8rem;
+}
+
+.stat-number {
+    font-size: 2.5rem;
+    font-weight: 800;
+    background: var(--primary-gradient);
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
+    background-clip: text;
+    margin-bottom: 0.5rem;
+    line-height: 1;
+}
+
+.stat-label {
+    color: var(--text-secondary);
+    font-size: 0.95rem;
+    font-weight: 500;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+}
+
+/* Content Section */
+.content-section {
+    padding: 2rem;
+}
+
+/* Alert Styles */
+.alert {
+    border-radius: 12px;
+    border: none;
+    padding: 1rem 1.5rem;
+    margin-bottom: 2rem;
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    font-weight: 500;
+}
+
+.alert-success {
+    background: linear-gradient(135deg, rgba(16, 185, 129, 0.1) 0%, rgba(5, 150, 105, 0.1) 100%);
+    color: #047857;
+    border-left: 4px solid #10b981;
+}
+
+.alert-danger {
+    background: linear-gradient(135deg, rgba(239, 68, 68, 0.1) 0%, rgba(220, 38, 38, 0.1) 100%);
+    color: #dc2626;
+    border-left: 4px solid #ef4444;
+}
+
+.alert-info {
+    background: linear-gradient(135deg, rgba(59, 130, 246, 0.1) 0%, rgba(37, 99, 235, 0.1) 100%);
+    color: #1d4ed8;
+    border-left: 4px solid #3b82f6;
+}
+
+.alert-warning {
+    background: linear-gradient(135deg, rgba(245, 158, 11, 0.1) 0%, rgba(217, 119, 6, 0.1) 100%);
+    color: #92400e;
+    border-left: 4px solid #f59e0b;
+}
+
+/* Section Headers */
+.section-header {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    margin-bottom: 1.5rem;
+    padding-bottom: 0.75rem;
+    border-bottom: 2px solid var(--border-light);
+}
+
+.section-header h4 {
+    margin: 0;
+    font-weight: 700;
+    font-size: 1.4rem;
+}
+
+/* Grupo Cards */
+.grupo-card {
+    background: linear-gradient(135deg, #fef3c7 0%, #fde68a 100%);
+    border: 2px solid #f59e0b;
+    border-radius: 20px;
+    margin-bottom: 2rem;
+    padding: 2rem;
+    transition: all 0.3s ease;
+    position: relative;
+    overflow: hidden;
+}
+
+.grupo-card::before {
+    content: '';
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 4px;
+    background: var(--warning-gradient);
+}
+
+.grupo-card:hover {
+    transform: translateY(-3px);
+    box-shadow: var(--hover-shadow);
+}
+
+.grupo-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    margin-bottom: 1.5rem;
+    gap: 2rem;
+}
+
+.grupo-info h5 {
+    color: #92400e;
+    font-weight: 700;
+    margin-bottom: 1rem;
+    font-size: 1.3rem;
+}
+
+.grupo-details {
+    color: #78350f;
+    line-height: 1.8;
+}
+
+.grupo-details p {
+    margin-bottom: 0.75rem;
+}
+
+.grupo-details strong {
+    color: #451a03;
+}
+
+/* Diferencia Warning */
+.diferencia-importante {
+    background: linear-gradient(135deg, #fee2e2 0%, #fecaca 100%);
+    border: 2px solid #ef4444;
+    border-radius: 12px;
+    padding: 1rem;
+    margin: 1rem 0;
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+}
+
+/* Form Styles */
+.form-section {
+    background: rgba(248, 250, 252, 0.8);
+    border-radius: 12px;
+    padding: 1.5rem;
+}
+
+.form-control {
+    border: 2px solid #e5e7eb;
+    border-radius: 8px;
+    padding: 0.75rem;
+    font-size: 0.95rem;
+    transition: all 0.3s ease;
+    font-family: inherit;
+    width: 100%;
+    resize: vertical;
+}
+
+.form-control:focus {
+    outline: none;
+    border-color: #6366f1;
+    box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.1);
+}
+
+.form-control::placeholder {
+    color: #9ca3af;
+}
+
+/* Button Styles */
+.btn {
+    border-radius: 10px;
+    padding: 0.875rem 1.75rem;
+    font-weight: 600;
+    font-size: 0.95rem;
+    transition: all 0.3s ease;
+    border: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    cursor: pointer;
+    text-decoration: none;
+    min-height: 48px;
+}
+
+.btn:hover {
+    transform: translateY(-2px);
+    box-shadow: 0 8px 20px rgba(0,0,0,0.15);
+}
+
+.btn:active {
+    transform: translateY(0);
+}
+
+.btn-success {
+    background: var(--success-gradient);
+    color: white;
+}
+
+.btn-success:hover {
+    color: white;
+}
+
+.btn-danger {
+    background: var(--danger-gradient);
+    color: white;
+}
+
+.btn-danger:hover {
+    color: white;
+}
+
+.btn-secondary {
+    background: linear-gradient(135deg, #6b7280 0%, #4b5563 100%);
+    color: white;
+}
+
+.btn-secondary:hover {
+    color: white;
+}
+
+.btn-lg {
+    padding: 1rem 2rem;
+    font-size: 1.1rem;
+}
+
+/* Badge Styles */
+.badge {
+    font-size: 0.85rem;
+    padding: 0.5rem 1rem;
+    border-radius: 20px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+}
+
+.badge-entrada, .bg-success {
+    background: var(--success-gradient) !important;
+    color: white;
+}
+
+.badge-salida, .bg-danger {
+    background: var(--danger-gradient) !important;
+    color: white;
+}
+
+.badge-ajuste, .bg-warning {
+    background: var(--warning-gradient) !important;
+    color: white;
+}
+
+.badge-transferencia, .bg-info {
+    background: var(--info-gradient) !important;
+    color: white;
+}
+
+/* Table Styles */
+.table-container {
+    background: white;
+    border-radius: 16px;
+    overflow: hidden;
+    box-shadow: var(--card-shadow);
+    margin: 2rem 0;
+}
+
+.table {
+    margin-bottom: 0;
+    font-size: 0.95rem;
+}
+
+.table th {
+    background: var(--primary-gradient);
+    color: white;
+    border: none;
+    font-weight: 600;
+    padding: 1rem 0.75rem;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+    font-size: 0.85rem;
+}
+
+.table td {
+    padding: 1rem 0.75rem;
+    vertical-align: middle;
+    border-bottom: 1px solid #f3f4f6;
+}
+
+.table tbody tr:hover {
+    background-color: #f8fafc;
+}
+
+/* Text Utilities */
+.text-danger {
+    color: #dc2626 !important;
+}
+
+.text-success {
+    color: #059669 !important;
+}
+
+.text-warning {
+    color: #d97706 !important;
+}
+
+.fw-bold {
+    font-weight: 700 !important;
+}
+
+/* Flex Utilities */
+.d-flex {
+    display: flex;
+}
+
+.flex-column {
+    flex-direction: column;
+}
+
+.gap-2 {
+    gap: 0.5rem;
+}
+
+.justify-content-center {
+    justify-content: center;
+}
+
+.justify-content-end {
+    justify-content: flex-end;
+}
+
+.align-items-center {
+    align-items: center;
+}
+
+.flex-fill {
+    flex: 1;
+}
+
+/* Spacing Utilities */
+.mb-3 {
+    margin-bottom: 1rem;
+}
+
+.mb-4 {
+    margin-bottom: 1.5rem;
+}
+
+.mt-3 {
+    margin-top: 1rem;
+}
+
+.mt-4 {
+    margin-top: 1.5rem;
+}
+
+.p-4 {
+    padding: 1.5rem;
+}
+
+/* Text Utilities */
+.text-center {
+    text-align: center;
+}
+
+.text-primary {
+    color: #6366f1 !important;
+}
+
+/* Animations */
+@keyframes slideInUp {
+    from {
+        opacity: 0;
+        transform: translateY(30px);
+    }
+    to {
+        opacity: 1;
+        transform: translateY(0);
+    }
+}
+
+@keyframes moveStripes {
+    0% {
+        transform: translateX(-100px);
+    }
+    100% {
+        transform: translateX(100px);
+    }
+}
+
+@keyframes fadeIn {
+    from {
+        opacity: 0;
+    }
+    to {
+        opacity: 1;
+    }
+}
+
+/* Responsive Design */
+@media (max-width: 1024px) {
+    .container {
+        max-width: 100%;
+        padding: 0 15px;
+    }
+    
+    .stats-grid {
+        grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+        gap: 1rem;
+    }
+    
+    .header-section {
+        padding: 2rem 1.5rem;
+    }
+    
+    .header-title {
+        font-size: 1.8rem;
+    }
+}
+
+@media (max-width: 768px) {
+    body {
+        font-size: 0.9rem;
+        padding: 10px 0;
+    }
+    
+    .content-section {
+        padding: 1rem;
+    }
+    
+    .header-section {
+        padding: 1.5rem 1rem;
+    }
+    
+    .header-title {
+        font-size: 1.6rem;
+    }
+    
+    .stats-grid {
+        grid-template-columns: 1fr;
+    }
+    
+    .grupo-header {
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 1rem;
+    }
+    
+    .table-responsive {
+        font-size: 0.85rem;
+    }
+    
+    .btn {
+        padding: 0.75rem 1.25rem;
+        font-size: 0.9rem;
+    }
+    
+    .btn-lg {
+        padding: 0.875rem 1.5rem;
+        font-size: 1rem;
+    }
+}
+
+@media (max-width: 576px) {
+    .main-card {
+        border-radius: 16px;
+        margin: 0 10px;
+    }
+    
+    .grupo-card {
+        padding: 1.5rem;
+    }
+    
+    .form-section {
+        padding: 1rem;
+    }
+}
+
+/* Print Styles */
+@media print {
+    body {
+        background: white !important;
+    }
+    
+    .main-card {
+        box-shadow: none !important;
+        border: 1px solid #ddd !important;
+    }
+    
+    .btn {
+        display: none !important;
+    }
+    
+    .header-section {
+        background: #6366f1 !important;
+        -webkit-print-color-adjust: exact;
+        print-color-adjust: exact;
+    }
+}
+/* ===== PENDIENTES OPERARIO STYLES - Agregar a /css/style.css ===== */
+
+/* Estilos específicos para pendientes_operario.php */
+.pendientes-operario {
+    --primary-gradient: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+    --success-gradient: linear-gradient(135deg, #51cf66 0%, #40c057 100%);
+    --danger-gradient: linear-gradient(135deg, #ff6b6b 0%, #fa5252 100%);
+    --warning-gradient: linear-gradient(135deg, #ffd43b 0%, #fab005 100%);
+    --info-gradient: linear-gradient(135deg, #74c0fc 0%, #339af0 100%);
+    --card-shadow: 0 20px 60px -10px rgba(13, 28, 39, 0.4);
+    --hover-shadow: 0 25px 80px -15px rgba(13, 28, 39, 0.5);
+    --glass-bg: rgba(255, 255, 255, 0.95);
+    --glass-border: rgba(255, 255, 255, 0.2);
+}
+
+/* Aplicar estos estilos solo cuando body tiene la clase pendientes-operario */
+body.pendientes-operario { 
+    background: var(--primary-gradient);
+    font-family: 'Inter', sans-serif;
+    font-size: 1.1rem;
+    min-height: 100vh;
+    padding: 20px 0;
+    margin: 0;
+}
+
+body.pendientes-operario * {
+    box-sizing: border-box;
+}
+
+body.pendientes-operario .background-pattern {
+    position: fixed;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+    background-image: 
+        radial-gradient(circle at 25% 25%, rgba(255, 255, 255, 0.1) 0%, transparent 50%),
+        radial-gradient(circle at 75% 75%, rgba(255, 255, 255, 0.1) 0%, transparent 50%);
+    pointer-events: none;
+    z-index: -1;
+}
+
+body.pendientes-operario .main-card {
+    max-width: 1400px;
+    margin: 0 auto;
+    background: var(--glass-bg);
+    backdrop-filter: blur(20px);
+    border-radius: 32px;
+    box-shadow: var(--card-shadow);
+    border: 1px solid var(--glass-border);
+    overflow: hidden;
+    animation: slideInUp 0.6s ease-out;
+}
+
+body.pendientes-operario .card-header {
+    background: var(--primary-gradient);
+    color: white;
+    padding: 3rem 2rem;
+    text-align: center;
+    position: relative;
+    overflow: hidden;
+}
+
+body.pendientes-operario .card-header::before {
+    content: '';
+    position: absolute;
+    top: -50%;
+    left: -50%;
+    width: 200%;
+    height: 200%;
+    background: repeating-linear-gradient(
+        45deg,
+        transparent,
+        transparent 10px,
+        rgba(255, 255, 255, 0.05) 10px,
+        rgba(255, 255, 255, 0.05) 20px
+    );
+    animation: moveStripes 20s linear infinite;
+}
+
+body.pendientes-operario .card-header h2 {
+    font-weight: 700;
+    font-size: 2.2rem;
+    margin: 0;
+    position: relative;
+    z-index: 1;
+    text-shadow: 0 2px 10px rgba(0,0,0,0.2);
+}
+
+body.pendientes-operario .card-header p {
+    font-size: 1.1rem;
+    margin: 0.5rem 0 0 0;
+    opacity: 0.9;
+    position: relative;
+    z-index: 1;
+}
+
+body.pendientes-operario .card-body {
+    padding: 2.5rem;
+}
+
+body.pendientes-operario .stats-section {
+    margin-bottom: 3rem;
+}
+
+body.pendientes-operario .stats-row {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+    gap: 1.5rem;
+    margin-bottom: 2rem;
+}
+
+body.pendientes-operario .stat-card {
+    background: var(--glass-bg);
+    border-radius: 20px;
+    padding: 2rem 1.5rem;
+    text-align: center;
+    border: 1px solid rgba(102, 126, 234, 0.2);
+    position: relative;
+    overflow: hidden;
+    transition: all 0.4s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+body.pendientes-operario .stat-card::before {
+    content: '';
+    position: absolute;
+    top: 0;
+    left: -100%;
+    width: 100%;
+    height: 100%;
+    background: linear-gradient(90deg, transparent, rgba(102, 126, 234, 0.1), transparent);
+    transition: left 0.5s;
+}
+
+body.pendientes-operario .stat-card:hover::before {
+    left: 100%;
+}
+
+body.pendientes-operario .stat-card:hover {
+    transform: translateY(-8px);
+    box-shadow: 0 15px 40px rgba(102, 126, 234, 0.2);
+    border-color: rgba(102, 126, 234, 0.4);
+}
+
+body.pendientes-operario .stat-icon {
+    width: 60px;
+    height: 60px;
+    margin: 0 auto 1rem;
+    background: var(--primary-gradient);
+    border-radius: 16px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: white;
+    font-size: 1.8rem;
+    box-shadow: 0 8px 20px rgba(102, 126, 234, 0.3);
+}
+
+body.pendientes-operario .stat-number {
+    font-size: 2.5rem;
+    font-weight: 800;
+    background: var(--primary-gradient);
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
+    background-clip: text;
+    margin-bottom: 0.5rem;
+    text-shadow: 0 2px 10px rgba(102, 126, 234, 0.2);
+}
+
+body.pendientes-operario .stat-label {
+    color: #64748b;
+    font-size: 0.95rem;
+    font-weight: 500;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+}
+
+body.pendientes-operario .operacion-group {
+    background: var(--glass-bg);
+    border-radius: 24px;
+    padding: 2rem;
+    margin-bottom: 2rem;
+    border: 1px solid rgba(102, 126, 234, 0.15);
+    position: relative;
+    transition: all 0.4s cubic-bezier(0.4, 0, 0.2, 1);
+    overflow: hidden;
+}
+
+body.pendientes-operario .operacion-group::before {
+    content: '';
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 4px;
+    background: var(--primary-gradient);
+    transform: scaleX(0);
+    transition: transform 0.3s ease;
+    transform-origin: left;
+}
+
+body.pendientes-operario .operacion-group:hover::before {
+    transform: scaleX(1);
+}
+
+body.pendientes-operario .operacion-group:hover {
+    transform: translateY(-5px);
+    box-shadow: var(--hover-shadow);
+    border-color: rgba(102, 126, 234, 0.3);
+}
+
+body.pendientes-operario .operacion-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    margin-bottom: 1.5rem;
+    gap: 1rem;
+}
+
+body.pendientes-operario .operacion-info {
+    flex: 1;
+}
+
+body.pendientes-operario .operacion-title {
+    font-weight: 700;
+    font-size: 1.3rem;
+    color: #2d3748;
+    margin-bottom: 0.8rem;
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+}
+
+body.pendientes-operario .operacion-title .cliente-name {
+    color: #667eea;
+    font-weight: 800;
+    font-size: 1.4rem;
+}
+
+body.pendientes-operario .operacion-title .producto-count {
+    background: rgba(102, 126, 234, 0.1);
+    color: #667eea;
+    padding: 0.3rem 0.8rem;
+    border-radius: 20px;
+    font-size: 0.8rem;
+    font-weight: 600;
+    margin-left: auto;
+}
+
+body.pendientes-operario .operacion-meta {
+    color: #64748b;
+    font-size: 0.9rem;
+    line-height: 1.6;
+}
+
+body.pendientes-operario .operacion-meta strong {
+    color: #475569;
+}
+
+body.pendientes-operario .badge {
+    font-size: 0.9rem;
+    padding: 0.6rem 1.2rem;
+    border-radius: 50px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+    border: none;
+    box-shadow: 0 4px 15px rgba(0,0,0,0.15);
+}
+
+body.pendientes-operario .badge-entrada {
+    background: var(--success-gradient);
+    color: white;
+}
+
+body.pendientes-operario .badge-salida {
+    background: var(--danger-gradient);
+    color: white;
+}
+
+body.pendientes-operario .badge-ajuste, 
+body.pendientes-operario .badge-transferencia {
+    background: var(--warning-gradient);
+    color: white;
+}
+
+body.pendientes-operario .operacion-details {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+    gap: 1.5rem;
+    margin: 1.5rem 0;
+}
+
+body.pendientes-operario .detail-item {
+    background: rgba(102, 126, 234, 0.05);
+    border-radius: 16px;
+    padding: 1.2rem;
+    border-left: 4px solid #667eea;
+}
+
+body.pendientes-operario .detail-label {
+    font-weight: 600;
+    color: #667eea;
+    font-size: 0.85rem;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+    margin-bottom: 0.5rem;
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+}
+
+body.pendientes-operario .detail-value {
+    color: #2d3748;
+    font-size: 0.95rem;
+    line-height: 1.4;
+}
+
+body.pendientes-operario .remito-info {
+    background: rgba(116, 192, 252, 0.1);
+    border-left: 4px solid #74c0fc;
+    border-radius: 16px;
+    padding: 1rem;
+    margin: 1rem 0;
+}
+
+body.pendientes-operario .remito-badge {
+    background: var(--info-gradient);
+    color: white;
+    padding: 0.3rem 0.8rem;
+    border-radius: 20px;
+    font-size: 0.8rem;
+    font-weight: 600;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+}
+
+body.pendientes-operario .operacion-footer {
+    display: flex;
+    justify-content: flex-end;
+    align-items: center;
+    margin-top: 2rem;
+    padding-top: 1.5rem;
+    border-top: 1px solid rgba(102, 126, 234, 0.1);
+    gap: 1rem;
+}
+
+body.pendientes-operario .actions-group {
+    display: flex;
+    gap: 0.75rem;
+    align-items: center;
+}
+
+body.pendientes-operario .btn {
+    border-radius: 16px;
+    padding: 1rem 2rem;
+    font-weight: 600;
+    transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+    border: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.75rem;
+    font-size: 1rem;
+    text-decoration: none;
+    position: relative;
+    overflow: hidden;
+}
+
+body.pendientes-operario .btn::before {
+    content: '';
+    position: absolute;
+    top: 0;
+    left: -100%;
+    width: 100%;
+    height: 100%;
+    background: linear-gradient(90deg, transparent, rgba(255,255,255,0.2), transparent);
+    transition: left 0.5s;
+}
+
+body.pendientes-operario .btn:hover::before {
+    left: 100%;
+}
+
+body.pendientes-operario .btn-primary {
+    background: var(--primary-gradient);
+    color: white;
+    box-shadow: 0 8px 20px rgba(102, 126, 234, 0.3);
+}
+
+body.pendientes-operario .btn-primary:hover {
+    transform: translateY(-3px);
+    box-shadow: 0 12px 30px rgba(102, 126, 234, 0.4);
+    color: white;
+}
+
+body.pendientes-operario .btn-info {
+    background: var(--info-gradient);
+    color: white;
+    box-shadow: 0 8px 20px rgba(116, 192, 252, 0.3);
+}
+
+body.pendientes-operario .btn-info:hover {
+    transform: translateY(-3px);
+    box-shadow: 0 12px 30px rgba(116, 192, 252, 0.4);
+    color: white;
+}
+
+body.pendientes-operario .btn-secondary {
+    background: linear-gradient(135deg, #64748b 0%, #475569 100%);
+    color: white;
+    box-shadow: 0 8px 20px rgba(100, 116, 139, 0.3);
+}
+
+body.pendientes-operario .btn-secondary:hover {
+    transform: translateY(-3px);
+    box-shadow: 0 12px 30px rgba(100, 116, 139, 0.4);
+    color: white;
+}
+
+body.pendientes-operario .btn-sm {
+    padding: 0.6rem 1.2rem;
+    font-size: 0.9rem;
+}
+
+body.pendientes-operario .alert {
+    border-radius: 20px;
+    border: none;
+    padding: 1.5rem 2rem;
+    margin-bottom: 2rem;
+    font-weight: 500;
+    box-shadow: 0 8px 25px rgba(0,0,0,0.1);
+}
+
+body.pendientes-operario .alert-success {
+    background: linear-gradient(135deg, rgba(81, 207, 102, 0.1) 0%, rgba(64, 192, 87, 0.1) 100%);
+    color: #2f855a;
+    border-left: 4px solid #51cf66;
+}
+
+body.pendientes-operario .alert-info {
+    background: linear-gradient(135deg, rgba(116, 192, 252, 0.1) 0%, rgba(51, 154, 240, 0.1) 100%);
+    color: #2c5aa0;
+    border-left: 4px solid #74c0fc;
+}
+
+body.pendientes-operario .section-divider {
+    margin: 3rem 0;
+    text-align: center;
+    position: relative;
+}
+
+body.pendientes-operario .section-divider::before {
+    content: '';
+    position: absolute;
+    top: 50%;
+    left: 0;
+    right: 0;
+    height: 2px;
+    background: linear-gradient(90deg, transparent, rgba(102, 126, 234, 0.3), transparent);
+}
+
+body.pendientes-operario .section-title {
+    background: var(--glass-bg);
+    padding: 0 2rem;
+    color: #64748b;
+    font-weight: 600;
+    font-size: 1.1rem;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.75rem;
+    position: relative;
+}
+
+body.pendientes-operario .floating-action {
+    position: fixed;
+    bottom: 2rem;
+    right: 2rem;
+    z-index: 1000;
+}
+
+body.pendientes-operario .pulse {
+    animation: pulse 2s infinite;
+}
+
+/* Animaciones específicas para pendientes operario */
+@keyframes slideInUp {
+    from {
+        opacity: 0;
+        transform: translateY(30px);
+    }
+    to {
+        opacity: 1;
+        transform: translateY(0);
+    }
+}
+
+@keyframes moveStripes {
+    0% {
+        transform: translateX(-100px);
+    }
+    100% {
+        transform: translateX(100px);
+    }
+}
+
+@keyframes pulse {
+    0% {
+        box-shadow: 0 0 0 0 rgba(102, 126, 234, 0.7);
+    }
+    70% {
+        box-shadow: 0 0 0 10px rgba(102, 126, 234, 0);
+    }
+    100% {
+        box-shadow: 0 0 0 0 rgba(102, 126, 234, 0);
+    }
+}
+
+/* Responsive para pendientes operario */
+@media (max-width: 768px) {
+    body.pendientes-operario .card-body {
+        padding: 1.5rem;
+    }
+    
+    body.pendientes-operario .operacion-header {
+        flex-direction: column;
+        align-items: flex-start;
+    }
+    
+    body.pendientes-operario .stats-row {
+        grid-template-columns: 1fr;
+        gap: 1rem;
+    }
+    
+    body.pendientes-operario .operacion-details {
+        grid-template-columns: 1fr;
+    }
+    
+    body.pendientes-operario .operacion-footer {
+        flex-direction: column;
+        gap: 1rem;
+        align-items: flex-start;
+    }
+
+    body.pendientes-operario .actions-group {
+        flex-direction: column;
+        width: 100%;
+        gap: 0.5rem;
+    }
+
+    body.pendientes-operario .btn {
+        width: 100%;
+        justify-content: center;
+    }
+    
+    body.pendientes-operario {
+        font-size: 1rem;
+        padding: 10px 0;
+    }
+
+    body.pendientes-operario .card-header {
+        padding: 2rem 1rem;
+    }
+
+    body.pendientes-operario .card-header h2 {
+        font-size: 1.8rem;
+    }
+
+    body.pendientes-operario .floating-action {
+        bottom: 1rem;
+        right: 1rem;
+    }
+    
+    body.pendientes-operario .operacion-title {
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 0.5rem;
+    }
+    
+    body.pendientes-operario .operacion-title .producto-count {
+        margin-left: 0;
+    }
+}
+
+.pendientes-operario * {
+    box-sizing: border-box;
+}
+
+.pendientes-operario body { 
+    background: var(--primary-gradient);
+    font-family: 'Inter', sans-serif;
+    font-size: 1.1rem;
+    min-height: 100vh;
+    padding: 20px 0;
+    margin: 0;
+}
+
+.pendientes-operario .background-pattern {
+    position: fixed;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+    background-image: 
+        radial-gradient(circle at 25% 25%, rgba(255, 255, 255, 0.1) 0%, transparent 50%),
+        radial-gradient(circle at 75% 75%, rgba(255, 255, 255, 0.1) 0%, transparent 50%);
+    pointer-events: none;
+    z-index: -1;
+}
+
+.pendientes-operario .main-card {
+    max-width: 1400px;
+    margin: 0 auto;
+    background: var(--glass-bg);
+    backdrop-filter: blur(20px);
+    border-radius: 32px;
+    box-shadow: var(--card-shadow);
+    border: 1px solid var(--glass-border);
+    overflow: hidden;
+    animation: slideInUp 0.6s ease-out;
+}
+
+.pendientes-operario .card-header {
+    background: var(--primary-gradient);
+    color: white;
+    padding: 3rem 2rem;
+    text-align: center;
+    position: relative;
+    overflow: hidden;
+}
+
+.pendientes-operario .card-header::before {
+    content: '';
+    position: absolute;
+    top: -50%;
+    left: -50%;
+    width: 200%;
+    height: 200%;
+    background: repeating-linear-gradient(
+        45deg,
+        transparent,
+        transparent 10px,
+        rgba(255, 255, 255, 0.05) 10px,
+        rgba(255, 255, 255, 0.05) 20px
+    );
+    animation: moveStripes 20s linear infinite;
+}
+
+.pendientes-operario .card-header h2 {
+    font-weight: 700;
+    font-size: 2.2rem;
+    margin: 0;
+    position: relative;
+    z-index: 1;
+    text-shadow: 0 2px 10px rgba(0,0,0,0.2);
+}
+
+.pendientes-operario .card-header p {
+    font-size: 1.1rem;
+    margin: 0.5rem 0 0 0;
+    opacity: 0.9;
+    position: relative;
+    z-index: 1;
+}
+
+.pendientes-operario .card-body {
+    padding: 2.5rem;
+}
+
+.pendientes-operario .stats-section {
+    margin-bottom: 3rem;
+}
+
+.pendientes-operario .stats-row {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+    gap: 1.5rem;
+    margin-bottom: 2rem;
+}
+
+.pendientes-operario .stat-card {
+    background: var(--glass-bg);
+    border-radius: 20px;
+    padding: 2rem 1.5rem;
+    text-align: center;
+    border: 1px solid rgba(102, 126, 234, 0.2);
+    position: relative;
+    overflow: hidden;
+    transition: all 0.4s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.pendientes-operario .stat-card::before {
+    content: '';
+    position: absolute;
+    top: 0;
+    left: -100%;
+    width: 100%;
+    height: 100%;
+    background: linear-gradient(90deg, transparent, rgba(102, 126, 234, 0.1), transparent);
+    transition: left 0.5s;
+}
+
+.pendientes-operario .stat-card:hover::before {
+    left: 100%;
+}
+
+.pendientes-operario .stat-card:hover {
+    transform: translateY(-8px);
+    box-shadow: 0 15px 40px rgba(102, 126, 234, 0.2);
+    border-color: rgba(102, 126, 234, 0.4);
+}
+
+.pendientes-operario .stat-icon {
+    width: 60px;
+    height: 60px;
+    margin: 0 auto 1rem;
+    background: var(--primary-gradient);
+    border-radius: 16px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: white;
+    font-size: 1.8rem;
+    box-shadow: 0 8px 20px rgba(102, 126, 234, 0.3);
+}
+
+.pendientes-operario .stat-number {
+    font-size: 2.5rem;
+    font-weight: 800;
+    background: var(--primary-gradient);
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
+    background-clip: text;
+    margin-bottom: 0.5rem;
+    text-shadow: 0 2px 10px rgba(102, 126, 234, 0.2);
+}
+
+.pendientes-operario .stat-label {
+    color: #64748b;
+    font-size: 0.95rem;
+    font-weight: 500;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+}
+
+.pendientes-operario .operacion-group {
+    background: var(--glass-bg);
+    border-radius: 24px;
+    padding: 2rem;
+    margin-bottom: 2rem;
+    border: 1px solid rgba(102, 126, 234, 0.15);
+    position: relative;
+    transition: all 0.4s cubic-bezier(0.4, 0, 0.2, 1);
+    overflow: hidden;
+}
+
+.pendientes-operario .operacion-group::before {
+    content: '';
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 4px;
+    background: var(--primary-gradient);
+    transform: scaleX(0);
+    transition: transform 0.3s ease;
+    transform-origin: left;
+}
+
+.pendientes-operario .operacion-group:hover::before {
+    transform: scaleX(1);
+}
+
+.pendientes-operario .operacion-group:hover {
+    transform: translateY(-5px);
+    box-shadow: var(--hover-shadow);
+    border-color: rgba(102, 126, 234, 0.3);
+}
+
+.pendientes-operario .operacion-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    margin-bottom: 1.5rem;
+    gap: 1rem;
+}
+
+.pendientes-operario .operacion-info {
+    flex: 1;
+}
+
+.pendientes-operario .operacion-title {
+    font-weight: 700;
+    font-size: 1.3rem;
+    color: #2d3748;
+    margin-bottom: 0.8rem;
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+}
+
+.pendientes-operario .operacion-title .cliente-name {
+    color: #667eea;
+    font-weight: 800;
+}
+
+.pendientes-operario .operacion-title .producto-count {
+    background: rgba(102, 126, 234, 0.1);
+    color: #667eea;
+    padding: 0.3rem 0.8rem;
+    border-radius: 20px;
+    font-size: 0.8rem;
+    font-weight: 600;
+    margin-left: auto;
+}
+
+.pendientes-operario .operacion-meta {
+    color: #64748b;
+    font-size: 0.9rem;
+    line-height: 1.6;
+}
+
+.pendientes-operario .operacion-meta strong {
+    color: #475569;
+}
+
+.pendientes-operario .badge {
+    font-size: 0.9rem;
+    padding: 0.6rem 1.2rem;
+    border-radius: 50px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+    border: none;
+    box-shadow: 0 4px 15px rgba(0,0,0,0.15);
+}
+
+.pendientes-operario .badge-entrada {
+    background: var(--success-gradient);
+    color: white;
+}
+
+.pendientes-operario .badge-salida {
+    background: var(--danger-gradient);
+    color: white;
+}
+
+.pendientes-operario .badge-ajuste, 
+.pendientes-operario .badge-transferencia {
+    background: var(--warning-gradient);
+    color: white;
+}
+
+.pendientes-operario .operacion-details {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+    gap: 1.5rem;
+    margin: 1.5rem 0;
+}
+
+.pendientes-operario .detail-item {
+    background: rgba(102, 126, 234, 0.05);
+    border-radius: 16px;
+    padding: 1.2rem;
+    border-left: 4px solid #667eea;
+}
+
+.pendientes-operario .detail-label {
+    font-weight: 600;
+    color: #667eea;
+    font-size: 0.85rem;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+    margin-bottom: 0.5rem;
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+}
+
+.pendientes-operario .detail-value {
+    color: #2d3748;
+    font-size: 0.95rem;
+    line-height: 1.4;
+}
+
+.pendientes-operario .remito-info {
+    background: rgba(116, 192, 252, 0.1);
+    border-left: 4px solid #74c0fc;
+    border-radius: 16px;
+    padding: 1rem;
+    margin: 1rem 0;
+}
+
+.pendientes-operario .remito-badge {
+    background: var(--info-gradient);
+    color: white;
+    padding: 0.3rem 0.8rem;
+    border-radius: 20px;
+    font-size: 0.8rem;
+    font-weight: 600;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+}
+
+.pendientes-operario .operacion-footer {
+    display: flex;
+    justify-content: flex-end;
+    align-items: center;
+    margin-top: 2rem;
+    padding-top: 1.5rem;
+    border-top: 1px solid rgba(102, 126, 234, 0.1);
+    gap: 1rem;
+}
+
+.pendientes-operario .actions-group {
+    display: flex;
+    gap: 0.75rem;
+    align-items: center;
+}
+
+.pendientes-operario .btn {
+    border-radius: 16px;
+    padding: 1rem 2rem;
+    font-weight: 600;
+    transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+    border: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.75rem;
+    font-size: 1rem;
+    text-decoration: none;
+    position: relative;
+    overflow: hidden;
+}
+
+.pendientes-operario .btn::before {
+    content: '';
+    position: absolute;
+    top: 0;
+    left: -100%;
+    width: 100%;
+    height: 100%;
+    background: linear-gradient(90deg, transparent, rgba(255,255,255,0.2), transparent);
+    transition: left 0.5s;
+}
+
+.pendientes-operario .btn:hover::before {
+    left: 100%;
+}
+
+.pendientes-operario .btn-primary {
+    background: var(--primary-gradient);
+    color: white;
+    box-shadow: 0 8px 20px rgba(102, 126, 234, 0.3);
+}
+
+.pendientes-operario .btn-primary:hover {
+    transform: translateY(-3px);
+    box-shadow: 0 12px 30px rgba(102, 126, 234, 0.4);
+    color: white;
+}
+
+.pendientes-operario .btn-info {
+    background: var(--info-gradient);
+    color: white;
+    box-shadow: 0 8px 20px rgba(116, 192, 252, 0.3);
+}
+
+.pendientes-operario .btn-info:hover {
+    transform: translateY(-3px);
+    box-shadow: 0 12px 30px rgba(116, 192, 252, 0.4);
+    color: white;
+}
+
+.pendientes-operario .btn-secondary {
+    background: linear-gradient(135deg, #64748b 0%, #475569 100%);
+    color: white;
+    box-shadow: 0 8px 20px rgba(100, 116, 139, 0.3);
+}
+
+.pendientes-operario .btn-secondary:hover {
+    transform: translateY(-3px);
+    box-shadow: 0 12px 30px rgba(100, 116, 139, 0.4);
+    color: white;
+}
+
+.pendientes-operario .btn-sm {
+    padding: 0.6rem 1.2rem;
+    font-size: 0.9rem;
+}
+
+.pendientes-operario .alert {
+    border-radius: 20px;
+    border: none;
+    padding: 1.5rem 2rem;
+    margin-bottom: 2rem;
+    font-weight: 500;
+    box-shadow: 0 8px 25px rgba(0,0,0,0.1);
+}
+
+.pendientes-operario .alert-success {
+    background: linear-gradient(135deg, rgba(81, 207, 102, 0.1) 0%, rgba(64, 192, 87, 0.1) 100%);
+    color: #2f855a;
+    border-left: 4px solid #51cf66;
+}
+
+.pendientes-operario .alert-info {
+    background: linear-gradient(135deg, rgba(116, 192, 252, 0.1) 0%, rgba(51, 154, 240, 0.1) 100%);
+    color: #2c5aa0;
+    border-left: 4px solid #74c0fc;
+}
+
+.pendientes-operario .section-divider {
+    margin: 3rem 0;
+    text-align: center;
+    position: relative;
+}
+
+.pendientes-operario .section-divider::before {
+    content: '';
+    position: absolute;
+    top: 50%;
+    left: 0;
+    right: 0;
+    height: 2px;
+    background: linear-gradient(90deg, transparent, rgba(102, 126, 234, 0.3), transparent);
+}
+
+.pendientes-operario .section-title {
+    background: var(--glass-bg);
+    padding: 0 2rem;
+    color: #64748b;
+    font-weight: 600;
+    font-size: 1.1rem;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.75rem;
+    position: relative;
+}
+
+.pendientes-operario .floating-action {
+    position: fixed;
+    bottom: 2rem;
+    right: 2rem;
+    z-index: 1000;
+}
+
+.pendientes-operario .pulse {
+    animation: pulse 2s infinite;
+}
+
+@keyframes slideInUp {
+    from {
+        opacity: 0;
+        transform: translateY(30px);
+    }
+    to {
+        opacity: 1;
+        transform: translateY(0);
+    }
+}
+
+@keyframes moveStripes {
+    0% {
+        transform: translateX(-100px);
+    }
+    100% {
+        transform: translateX(100px);
+    }
+}
+
+@keyframes pulse {
+    0% {
+        box-shadow: 0 0 0 0 rgba(102, 126, 234, 0.7);
+    }
+    70% {
+        box-shadow: 0 0 0 10px rgba(102, 126, 234, 0);
+    }
+    100% {
+        box-shadow: 0 0 0 0 rgba(102, 126, 234, 0);
+    }
+}
+
+@media (max-width: 768px) {
+    .pendientes-operario .card-body {
+        padding: 1.5rem;
+    }
+    
+    .pendientes-operario .operacion-header {
+        flex-direction: column;
+        align-items: flex-start;
+    }
+    
+    .pendientes-operario .stats-row {
+        grid-template-columns: 1fr;
+        gap: 1rem;
+    }
+    
+    .pendientes-operario .operacion-details {
+        grid-template-columns: 1fr;
+    }
+    
+    .pendientes-operario .operacion-footer {
+        flex-direction: column;
+        gap: 1rem;
+        align-items: flex-start;
+    }
+
+    .pendientes-operario .actions-group {
+        flex-direction: column;
+        width: 100%;
+        gap: 0.5rem;
+    }
+
+    .pendientes-operario .btn {
+        width: 100%;
+        justify-content: center;
+    }
+    
+    .pendientes-operario body {
+        font-size: 1rem;
+        padding: 10px 0;
+    }
+
+    .pendientes-operario .card-header {
+        padding: 2rem 1rem;
+    }
+
+    .pendientes-operario .card-header h2 {
+        font-size: 1.8rem;
+    }
+
+    .pendientes-operario .floating-action {
+        bottom: 1rem;
+        right: 1rem;
+    }
+}

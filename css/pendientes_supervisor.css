@@ -1,0 +1,811 @@
+/* ===============================================
+   Estilos para pendientes_supervisor.php
+   MultiStock Manager - Sistema de Aprobaciones
+   Estilo consistente con pendientes_operario.php
+   =============================================== */
+
+/* Variables CSS consistentes con el sistema */
+:root {
+    --primary-gradient: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+    --success-gradient: linear-gradient(135deg, #51cf66 0%, #40c057 100%);
+    --danger-gradient: linear-gradient(135deg, #ff6b6b 0%, #fa5252 100%);
+    --warning-gradient: linear-gradient(135deg, #ffd43b 0%, #fab005 100%);
+    --info-gradient: linear-gradient(135deg, #74c0fc 0%, #339af0 100%);
+    --card-shadow: 0 20px 60px -10px rgba(13, 28, 39, 0.4);
+    --hover-shadow: 0 25px 80px -15px rgba(13, 28, 39, 0.5);
+    --glass-bg: rgba(255, 255, 255, 0.95);
+    --glass-border: rgba(255, 255, 255, 0.2);
+    --transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+/* Reset y base */
+* {
+    box-sizing: border-box;
+}
+
+body {
+    font-family: 'Inter', sans-serif;
+    background: var(--primary-gradient);
+    min-height: 100vh;
+    color: #1e293b;
+    margin: 0;
+    padding: 20px 0;
+    font-size: 1.1rem;
+}
+
+/* Patrón de fondo consistente */
+.background-pattern {
+    position: fixed;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+    background-image: 
+        radial-gradient(circle at 25% 25%, rgba(255, 255, 255, 0.1) 0%, transparent 50%),
+        radial-gradient(circle at 75% 75%, rgba(255, 255, 255, 0.1) 0%, transparent 50%);
+    pointer-events: none;
+    z-index: -1;
+}
+
+.container-fluid {
+    max-width: 1400px;
+    padding: 20px;
+    margin: 0 auto;
+}
+
+/* Header principal consistente */
+.header-section {
+    background: var(--glass-bg);
+    backdrop-filter: blur(20px);
+    border-radius: 32px;
+    box-shadow: var(--card-shadow);
+    border: 1px solid var(--glass-border);
+    padding: 3rem 2rem;
+    margin-bottom: 25px;
+    text-align: center;
+    position: relative;
+    overflow: hidden;
+}
+
+.header-section::before {
+    content: '';
+    position: absolute;
+    top: -50%;
+    left: -50%;
+    width: 200%;
+    height: 200%;
+    background: repeating-linear-gradient(
+        45deg,
+        transparent,
+        transparent 10px,
+        rgba(102, 126, 234, 0.05) 10px,
+        rgba(102, 126, 234, 0.05) 20px
+    );
+    animation: moveStripes 20s linear infinite;
+}
+
+.header-title {
+    color: #2d3748;
+    font-weight: 700;
+    font-size: 2.2rem;
+    margin: 0;
+    position: relative;
+    z-index: 1;
+    text-shadow: 0 2px 10px rgba(0,0,0,0.1);
+}
+
+.header-subtitle {
+    color: #64748b;
+    margin: 0.5rem 0 0 0;
+    font-size: 1.1rem;
+    opacity: 0.9;
+    position: relative;
+    z-index: 1;
+}
+
+/* Tarjetas tipo factura consistentes con el sistema */
+.factura-card {
+    background: var(--glass-bg);
+    backdrop-filter: blur(20px);
+    border-radius: 24px;
+    box-shadow: var(--card-shadow);
+    border: 1px solid rgba(102, 126, 234, 0.15);
+    margin-bottom: 25px;
+    overflow: hidden;
+    position: relative;
+    transition: var(--transition);
+    animation: slideInUp 0.6s ease-out;
+}
+
+.factura-card::before {
+    content: '';
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 4px;
+    background: var(--primary-gradient);
+    transform: scaleX(0);
+    transition: transform 0.3s ease;
+    transform-origin: left;
+}
+
+.factura-card:hover::before {
+    transform: scaleX(1);
+}
+
+.factura-card:hover {
+    transform: translateY(-5px);
+    box-shadow: var(--hover-shadow);
+    border-color: rgba(102, 126, 234, 0.3);
+}
+
+/* Header horizontal de la factura */
+.factura-header {
+    background: linear-gradient(135deg, rgba(102, 126, 234, 0.05) 0%, rgba(118, 75, 162, 0.05) 100%);
+    padding: 2rem;
+    border-bottom: 1px solid rgba(102, 126, 234, 0.1);
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 20px;
+    flex-wrap: wrap;
+}
+
+.cliente-info h3 {
+    color: #667eea;
+    font-weight: 800;
+    font-size: 1.4rem;
+    margin: 0;
+}
+
+.cliente-fantasia {
+    color: #64748b;
+    font-size: 0.9rem;
+    margin: 2px 0 0 0;
+    font-style: italic;
+}
+
+/* Badge del tipo de movimiento */
+.tipo-badge {
+    padding: 0.6rem 1.2rem;
+    border-radius: 50px;
+    font-weight: 600;
+    font-size: 0.9rem;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    white-space: nowrap;
+    border: none;
+    box-shadow: 0 4px 15px rgba(0,0,0,0.15);
+}
+
+.tipo-badge.bg-success {
+    background: var(--success-gradient) !important;
+    color: white;
+}
+
+.tipo-badge.bg-danger {
+    background: var(--danger-gradient) !important;
+    color: white;
+}
+
+.tipo-badge.bg-warning {
+    background: var(--warning-gradient) !important;
+    color: white;
+}
+
+.tipo-badge.bg-info {
+    background: var(--info-gradient) !important;
+    color: white;
+}
+
+/* Badge de cantidad */
+.cantidad-badge {
+    background: rgba(102, 126, 234, 0.1);
+    color: #667eea;
+    padding: 1rem 1.5rem;
+    border-radius: 16px;
+    font-weight: 600;
+    text-align: center;
+    min-width: 120px;
+    border: 1px solid rgba(102, 126, 234, 0.2);
+}
+
+.cantidad-label {
+    font-size: 0.75rem;
+    color: #64748b;
+    margin-bottom: 2px;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+}
+
+.cantidad-valor {
+    font-size: 1.2rem;
+    color: #667eea;
+    font-weight: 800;
+}
+
+.factura-body {
+    padding: 0;
+}
+
+/* Grid de información horizontal */
+.info-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+    gap: 0;
+    border-bottom: 1px solid rgba(102, 126, 234, 0.1);
+}
+
+.info-item {
+    padding: 1.2rem;
+    border-right: 1px solid rgba(102, 126, 234, 0.1);
+    background: rgba(102, 126, 234, 0.02);
+    transition: var(--transition);
+}
+
+.info-item:hover {
+    background: rgba(102, 126, 234, 0.05);
+}
+
+.info-item:last-child {
+    border-right: none;
+}
+
+.info-label {
+    font-weight: 600;
+    color: #667eea;
+    font-size: 0.85rem;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+    margin-bottom: 0.5rem;
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+}
+
+.info-value {
+    color: #2d3748;
+    font-weight: 700;
+    font-size: 0.95rem;
+}
+
+/* Sección de productos */
+.productos-section {
+    padding: 2rem;
+    background: linear-gradient(135deg, rgba(102, 126, 234, 0.02) 0%, rgba(118, 75, 162, 0.02) 100%);
+}
+
+.productos-title {
+    color: #2d3748;
+    font-weight: 700;
+    font-size: 1.1rem;
+    margin-bottom: 1.5rem;
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+}
+
+/* Tabla de productos horizontal */
+.productos-table {
+    width: 100%;
+    border-collapse: collapse;
+    background: var(--glass-bg);
+    border-radius: 16px;
+    overflow: hidden;
+    box-shadow: 0 8px 25px rgba(0,0,0,0.1);
+    border: 1px solid rgba(102, 126, 234, 0.1);
+}
+
+.productos-table th {
+    background: var(--primary-gradient);
+    color: white;
+    padding: 1rem;
+    text-align: left;
+    font-weight: 600;
+    font-size: 0.9rem;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+}
+
+.productos-table td {
+    padding: 1rem;
+    border-bottom: 1px solid rgba(102, 126, 234, 0.1);
+    color: #2d3748;
+    vertical-align: middle;
+}
+
+.productos-table tbody tr:hover {
+    background: rgba(102, 126, 234, 0.05);
+}
+
+.productos-table tbody tr:last-child td {
+    border-bottom: none;
+}
+
+/* Columnas específicas */
+.productos-table th:first-child,
+.productos-table td:first-child {
+    width: 40%;
+}
+
+.productos-table th:nth-child(2),
+.productos-table td:nth-child(2) {
+    width: 15%;
+    text-align: center;
+}
+
+.productos-table th:nth-child(3),
+.productos-table td:nth-child(3) {
+    width: 10%;
+    text-align: center;
+}
+
+.productos-table th:nth-child(4),
+.productos-table td:nth-child(4) {
+    width: 15%;
+    text-align: center;
+}
+
+.productos-table th:nth-child(5),
+.productos-table td:nth-child(5) {
+    width: 20%;
+    text-align: center;
+}
+
+/* Mensaje de no productos */
+.productos-table .text-center.text-muted {
+    color: #64748b !important;
+    font-style: italic;
+    padding: 2rem 1rem;
+}
+
+.productos-table .text-center.text-muted i {
+    opacity: 0.5;
+}
+
+/* Alerta de diferencia */
+.diferencia-alert {
+    background: linear-gradient(135deg, rgba(255, 107, 107, 0.1) 0%, rgba(250, 82, 82, 0.1) 100%);
+    border: 1px solid rgba(255, 107, 107, 0.3);
+    border-left: 4px solid #ff6b6b;
+    color: #c53030;
+    padding: 1rem 1.5rem;
+    border-radius: 16px;
+    margin: 1.5rem 2rem;
+    display: flex;
+    align-items: center;
+    gap: 1rem;
+}
+
+/* Comentario del operario */
+.comentario-operario {
+    padding: 1rem 2rem;
+    background: linear-gradient(135deg, rgba(116, 192, 252, 0.1) 0%, rgba(51, 154, 240, 0.1) 100%);
+    border-left: 4px solid #74c0fc;
+    color: #2c5aa0;
+    font-weight: 500;
+}
+
+/* Sección del formulario */
+.form-section {
+    padding: 2rem;
+    background: var(--glass-bg);
+    border-top: 1px solid rgba(102, 126, 234, 0.1);
+}
+
+.form-row {
+    display: grid;
+    grid-template-columns: 1fr 300px;
+    gap: 2rem;
+    align-items: start;
+}
+
+.form-left {
+    display: flex;
+    flex-direction: column;
+    gap: 1rem;
+}
+
+.form-label {
+    color: #2d3748;
+    font-weight: 700;
+    margin-bottom: 0.5rem;
+    display: block;
+    font-size: 0.95rem;
+}
+
+.form-control {
+    border: 2px solid rgba(102, 126, 234, 0.2);
+    border-radius: 12px;
+    padding: 0.75rem 1rem;
+    font-size: 0.95rem;
+    transition: var(--transition);
+    background: rgba(255, 255, 255, 0.8);
+    resize: vertical;
+}
+
+.form-control:focus {
+    border-color: #667eea;
+    box-shadow: 0 0 0 0.25rem rgba(102, 126, 234, 0.15);
+    background: white;
+    outline: none;
+    transform: translateY(-1px);
+}
+
+/* Campo de fecha especial para entradas */
+.fecha-entrada-section {
+    background: linear-gradient(135deg, rgba(81, 207, 102, 0.1) 0%, rgba(64, 192, 87, 0.1) 100%);
+    border: 2px solid rgba(81, 207, 102, 0.3);
+    border-left: 4px solid #51cf66;
+    border-radius: 16px;
+    padding: 1.5rem;
+    margin-top: 1rem;
+}
+
+.fecha-entrada-section .form-label {
+    color: #2f855a;
+    font-weight: 700;
+    margin-bottom: 0.5rem;
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+}
+
+.fecha-entrada-section .form-control {
+    border-color: rgba(81, 207, 102, 0.5);
+    background: white;
+}
+
+.fecha-info {
+    color: #2f855a;
+    font-size: 0.8rem;
+    margin-top: 0.5rem;
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    font-weight: 500;
+}
+
+/* Sección de acciones */
+.actions-section {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+    justify-content: flex-start;
+}
+
+/* Botones personalizados consistentes */
+.btn-custom {
+    border-radius: 16px;
+    padding: 1rem 2rem;
+    font-weight: 600;
+    border: none;
+    transition: var(--transition);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.75rem;
+    font-size: 1rem;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+    cursor: pointer;
+    text-decoration: none;
+    width: 100%;
+    position: relative;
+    overflow: hidden;
+}
+
+.btn-custom::before {
+    content: '';
+    position: absolute;
+    top: 0;
+    left: -100%;
+    width: 100%;
+    height: 100%;
+    background: linear-gradient(90deg, transparent, rgba(255,255,255,0.2), transparent);
+    transition: left 0.5s;
+}
+
+.btn-custom:hover::before {
+    left: 100%;
+}
+
+.btn-aprobar {
+    background: var(--success-gradient);
+    color: white;
+    box-shadow: 0 8px 20px rgba(81, 207, 102, 0.3);
+}
+
+.btn-aprobar:hover {
+    transform: translateY(-3px);
+    box-shadow: 0 12px 30px rgba(81, 207, 102, 0.4);
+    color: white;
+}
+
+.btn-rechazar {
+    background: transparent;
+    color: #ff6b6b;
+    border: 2px solid #ff6b6b;
+}
+
+.btn-rechazar:hover {
+    background: var(--danger-gradient);
+    color: white;
+    transform: translateY(-3px);
+    box-shadow: 0 12px 30px rgba(255, 107, 107, 0.4);
+}
+
+/* Botón volver */
+.btn-volver {
+    background: linear-gradient(135deg, #64748b 0%, #475569 100%);
+    color: white;
+    padding: 1rem 2rem;
+    border-radius: 16px;
+    text-decoration: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.75rem;
+    font-weight: 600;
+    transition: var(--transition);
+    box-shadow: 0 8px 20px rgba(100, 116, 139, 0.3);
+}
+
+.btn-volver:hover {
+    transform: translateY(-3px);
+    box-shadow: 0 12px 30px rgba(100, 116, 139, 0.4);
+    color: white;
+}
+
+/* Alertas personalizadas */
+.alert-custom {
+    border-radius: 20px;
+    padding: 1.5rem 2rem;
+    margin-bottom: 2rem;
+    border: none;
+    display: flex;
+    align-items: center;
+    gap: 1rem;
+    font-weight: 500;
+    box-shadow: 0 8px 25px rgba(0,0,0,0.1);
+}
+
+.alert-success {
+    background: linear-gradient(135deg, rgba(81, 207, 102, 0.1) 0%, rgba(64, 192, 87, 0.1) 100%);
+    color: #2f855a;
+    border-left: 4px solid #51cf66;
+}
+
+.alert-danger {
+    background: linear-gradient(135deg, rgba(255, 107, 107, 0.1) 0%, rgba(250, 82, 82, 0.1) 100%);
+    color: #c53030;
+    border-left: 4px solid #ff6b6b;
+}
+
+/* Sin movimientos */
+.no-movimientos {
+    text-align: center;
+    padding: 4rem 2rem;
+    background: var(--glass-bg);
+    backdrop-filter: blur(20px);
+    border-radius: 24px;
+    color: #64748b;
+    box-shadow: var(--card-shadow);
+    border: 1px solid var(--glass-border);
+}
+
+.no-movimientos i {
+    font-size: 4rem;
+    opacity: 0.3;
+    margin-bottom: 1.5rem;
+    display: block;
+    color: #667eea;
+}
+
+.no-movimientos h4 {
+    font-weight: 600;
+    margin: 1rem 0 0.5rem 0;
+    color: #475569;
+    font-size: 1.5rem;
+}
+
+.no-movimientos p {
+    margin: 0;
+    font-size: 1rem;
+    opacity: 0.8;
+}
+
+/* Badges de estado */
+.badge {
+    font-size: 0.75rem;
+    padding: 0.3rem 0.8rem;
+    border-radius: 20px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+}
+
+.bg-warning {
+    background: var(--warning-gradient) !important;
+    color: white !important;
+}
+
+/* Animaciones */
+@keyframes slideInUp {
+    from {
+        opacity: 0;
+        transform: translateY(30px);
+    }
+    to {
+        opacity: 1;
+        transform: translateY(0);
+    }
+}
+
+@keyframes moveStripes {
+    0% {
+        transform: translateX(-100px);
+    }
+    100% {
+        transform: translateX(100px);
+    }
+}
+
+.factura-card:nth-child(2) { animation-delay: 0.1s; }
+.factura-card:nth-child(3) { animation-delay: 0.2s; }
+.factura-card:nth-child(4) { animation-delay: 0.3s; }
+
+/* Responsive Design */
+@media (max-width: 768px) {
+    body {
+        font-size: 1rem;
+        padding: 10px 0;
+    }
+    
+    .container-fluid {
+        padding: 15px;
+    }
+    
+    .header-section {
+        padding: 2rem 1rem;
+        margin-bottom: 20px;
+    }
+    
+    .header-title {
+        font-size: 1.8rem;
+    }
+    
+    .header-subtitle {
+        font-size: 1rem;
+    }
+    
+    .factura-header {
+        flex-direction: column;
+        text-align: center;
+        gap: 15px;
+        padding: 1.5rem;
+    }
+    
+    .cliente-info h3 {
+        font-size: 1.2rem;
+    }
+    
+    .info-grid {
+        grid-template-columns: 1fr;
+    }
+    
+    .info-item {
+        border-right: none;
+        border-bottom: 1px solid rgba(102, 126, 234, 0.1);
+    }
+    
+    .info-item:last-child {
+        border-bottom: none;
+    }
+    
+    .form-row {
+        grid-template-columns: 1fr;
+        gap: 1.5rem;
+    }
+    
+    .productos-section {
+        padding: 1.5rem;
+    }
+    
+    .productos-table {
+        font-size: 0.85rem;
+    }
+    
+    .productos-table th,
+    .productos-table td {
+        padding: 0.75rem 0.5rem;
+    }
+    
+    .form-section {
+        padding: 1.5rem;
+    }
+    
+    .actions-section {
+        margin-top: 1rem;
+    }
+    
+    .btn-custom {
+        padding: 0.75rem 1.5rem;
+        font-size: 0.9rem;
+    }
+}
+
+@media (max-width: 480px) {
+    .container-fluid {
+        padding: 10px;
+    }
+    
+    .header-title {
+        font-size: 1.5rem;
+    }
+    
+    .factura-header {
+        padding: 1rem;
+    }
+    
+    .cliente-info h3 {
+        font-size: 1.1rem;
+    }
+    
+    .tipo-badge {
+        font-size: 0.8rem;
+        padding: 0.5rem 1rem;
+    }
+    
+    .cantidad-badge {
+        min-width: 100px;
+        padding: 0.75rem 1rem;
+    }
+    
+    .productos-table {
+        font-size: 0.75rem;
+    }
+    
+    .productos-table th,
+    .productos-table td {
+        padding: 0.5rem 0.25rem;
+    }
+    
+    .btn-custom {
+        padding: 0.6rem 1rem;
+        font-size: 0.85rem;
+    }
+    
+    .form-section,
+    .productos-section {
+        padding: 1rem;
+    }
+}
+
+/* Estados focus mejorados */
+.btn-custom:focus,
+.btn-volver:focus,
+.form-control:focus {
+    outline: 3px solid rgba(102, 126, 234, 0.5);
+    outline-offset: 2px;
+}
+
+/* Transiciones reducidas para usuarios que prefieren menos movimiento */
+@media (prefers-reduced-motion: reduce) {
+    * {
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
+    }
+    
+    .btn-custom::before {
+        display: none;
+    }
+    
+    .factura-card::before {
+        display: none;
+    }
+}

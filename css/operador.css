@@ -1,0 +1,199 @@
+body {
+    background-color: #f0f2f5;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+}
+
+/* --- Login Page --- */
+.login-card {
+    width: 100%;
+    max-width: 400px;
+    padding: 2rem;
+    background-color: #ffffff;
+    border-radius: 16px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.1);
+}
+
+.login-icon {
+    font-size: 3rem;
+    color: #0d6efd;
+}
+
+/* --- Operator Dashboard & Header --- */
+.operator-header {
+    background: linear-gradient(135deg, #0d6efd 0%, #0d6efd 100%);
+    color: white;
+    padding: 1rem;
+    border-radius: 0 0 1.5rem 1.5rem;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
+    margin: -0.5rem -0.5rem 0;
+}
+
+.dashboard-button {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-direction: column;
+    width: 100%;
+    padding: 2rem 1rem;
+    border-radius: 1rem;
+    text-decoration: none;
+    font-size: 1.2rem;
+    font-weight: 600;
+    transition: all 0.2s ease-in-out;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.1);
+}
+
+.dashboard-button:hover {
+    transform: translateY(-5px);
+    box-shadow: 0 8px 20px rgba(0, 0, 0, 0.15);
+}
+
+.dashboard-button i {
+    font-size: 2.5rem;
+    margin-bottom: 0.75rem;
+}
+
+/* --- Ingreso Form --- */
+#ingresoForm {
+    background-color: #fff;
+    padding: 1.5rem;
+    border-radius: 1rem;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.08);
+}
+
+.form-control-lg, .form-select-lg {
+    padding: 0.8rem 1.2rem;
+    font-size: 1.1rem;
+}
+
+.input-group .btn {
+    padding: 0.8rem 1.2rem;
+}
+
+.form-control.is-valid {
+    border-color: #198754;
+}
+.form-control.is-invalid {
+    border-color: #dc3545;
+}
+
+/* --- Tabla para móvil --- */
+.table-mobile {
+    width: 100%;
+    border-collapse: collapse;
+}
+
+.table-mobile thead {
+    display: none; /* Ocultar encabezados en móvil */
+}
+
+.table-mobile tr {
+    display: block;
+    margin-bottom: 1rem;
+    border: 1px solid #ddd;
+    border-radius: 8px;
+    padding: 0.5rem;
+    background-color: #f9f9f9;
+}
+
+.table-mobile td {
+    display: block;
+    text-align: right;
+    padding-left: 50%;
+    position: relative;
+    border-bottom: 1px solid #eee;
+    padding-bottom: 0.5rem;
+    margin-bottom: 0.5rem;
+}
+
+.table-mobile td:last-child {
+    border-bottom: 0;
+}
+
+.table-mobile td::before {
+    content: attr(data-label);
+    position: absolute;
+    left: 0;
+    width: 45%;
+    padding-left: 0.5rem;
+    font-weight: bold;
+    text-align: left;
+}
+
+/* En pantallas más grandes, mostrar como tabla normal */
+@media (min-width: 768px) {
+    .table-mobile thead {
+        display: table-header-group;
+    }
+    .table-mobile tr {
+        display: table-row;
+        border: 0;
+        margin-bottom: 0;
+        padding: 0;
+    }
+    .table-mobile td {
+        display: table-cell;
+        text-align: left;
+        padding-left: 0.5rem;
+        position: static;
+        border-bottom: 1px solid #ddd;
+    }
+    .table-mobile td::before {
+        display: none;
+    }
+}
+
+/* --- Estilos para el Modal del Escáner --- */
+#reader-container {
+    position: relative;
+    width: 100%;
+    padding-top: 75%; /* Proporción 4:3 para el video */
+    overflow: hidden;
+    border-radius: 8px;
+    background-color: #000;
+}
+
+#reader {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+    border: none;
+}
+
+/* Efecto visual de éxito en el escaneo */
+#reader-container.scan-success {
+    box-shadow: 0 0 0 4px rgba(25, 135, 84, 0.8);
+    transition: box-shadow 0.1s ease-in-out;
+}
+
+/* --- Estilos para el Modal del Escáner --- */
+#reader-container {
+    position: relative;
+    width: 100%;
+    padding-top: 75%; /* Proporción 4:3 para el video */
+    overflow: hidden;
+    border-radius: 8px;
+    background-color: #000;
+}
+
+#reader {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+    border: none;
+}
+
+/* Efecto visual de éxito en el escaneo */
+#reader-container.scan-success {
+    box-shadow: 0 0 0 4px rgba(25, 135, 84, 0.8);
+    transition: box-shadow 0.1s ease-in-out;
+}
+
+@keyframes flash-success {
+    0%, 100% { box-shadow: 0 0 0 4px rgba(25, 135, 84, 0.8); }
+    50% { box-shadow: 0 0 0 8px rgba(25, 135, 84, 0.4); }
+}

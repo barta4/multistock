@@ -1,0 +1,35 @@
+# Entorno y credenciales sensibles
+.env
+.env.local
+.env.*.local
+!.env.example
+config/db.php.backup
+*.key
+*.pem
+
+# Dependencias y builds
+node_modules/
+vendor/
+dist/
+dist-ssr/
+
+# Archivos de sistema operativo
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Logs y depuración
+*.log
+
+# Archivos temporales y respaldos
+*.tmp
+*.swp
+*~
+*.bak
+*.sql.bak
+tmp/
+cache/
+*.cache
+
+# Scripts temporales de prueba
+test_db_conn.php

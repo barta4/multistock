@@ -1,0 +1,699 @@
+/**
+ * PENDIENTES OPERARIO - CSS OPTIMIZADO
+ * Estilos para listado de movimientos pendientes con alertas de urgencia
+ */
+
+/* === VARIABLES CSS === */
+:root {
+    --primary-gradient: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+    --success-gradient: linear-gradient(135deg, #51cf66 0%, #40c057 100%);
+    --danger-gradient: linear-gradient(135deg, #ff6b6b 0%, #fa5252 100%);
+    --warning-gradient: linear-gradient(135deg, #ffd43b 0%, #fab005 100%);
+    --info-gradient: linear-gradient(135deg, #74c0fc 0%, #339af0 100%);
+    --card-shadow: 0 20px 60px -10px rgba(13, 28, 39, 0.4);
+    --hover-shadow: 0 25px 80px -15px rgba(13, 28, 39, 0.5);
+    --glass-bg: rgba(255, 255, 255, 0.95);
+    --glass-border: rgba(255, 255, 255, 0.2);
+}
+
+/* === ESTILOS GENERALES === */
+* {
+    box-sizing: border-box;
+}
+
+body { 
+    background: var(--primary-gradient);
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    font-size: 1rem;
+    min-height: 100vh;
+    padding: 20px 0;
+    margin: 0;
+    line-height: 1.5;
+}
+
+.background-pattern {
+    position: fixed;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+    background-image: 
+        radial-gradient(circle at 25% 25%, rgba(255, 255, 255, 0.1) 0%, transparent 50%),
+        radial-gradient(circle at 75% 75%, rgba(255, 255, 255, 0.1) 0%, transparent 50%);
+    pointer-events: none;
+    z-index: -1;
+}
+
+/* === CARD PRINCIPAL === */
+.main-card {
+    max-width: 1400px;
+    margin: 0 auto;
+    background: var(--glass-bg);
+    backdrop-filter: blur(20px);
+    border-radius: 24px;
+    box-shadow: var(--card-shadow);
+    border: 1px solid var(--glass-border);
+    overflow: hidden;
+    animation: slideInUp 0.6s ease-out;
+}
+
+.card-header {
+    background: var(--primary-gradient);
+    color: white;
+    padding: 2.5rem 2rem;
+    text-align: center;
+    position: relative;
+    overflow: hidden;
+}
+
+.card-header::before {
+    content: '';
+    position: absolute;
+    top: -50%;
+    left: -50%;
+    width: 200%;
+    height: 200%;
+    background: repeating-linear-gradient(
+        45deg,
+        transparent,
+        transparent 10px,
+        rgba(255, 255, 255, 0.05) 10px,
+        rgba(255, 255, 255, 0.05) 20px
+    );
+    animation: moveStripes 20s linear infinite;
+}
+
+.card-header h2 {
+    font-weight: 700;
+    font-size: 2rem;
+    margin: 0;
+    position: relative;
+    z-index: 1;
+    text-shadow: 0 2px 10px rgba(0,0,0,0.2);
+}
+
+.card-header p {
+    font-size: 1rem;
+    margin: 0.5rem 0 0 0;
+    opacity: 0.9;
+    position: relative;
+    z-index: 1;
+}
+
+.card-body {
+    padding: 2rem;
+}
+
+/* === ALERTAS Y BANNERS === */
+.urgency-banner {
+    background: var(--danger-gradient);
+    color: white;
+    padding: 1rem 1.5rem;
+    margin-bottom: 2rem;
+    border-radius: 12px;
+    text-align: center;
+    font-weight: 600;
+    animation: pulse 2s infinite;
+    box-shadow: 0 4px 15px rgba(255, 107, 107, 0.3);
+}
+
+.info-box {
+    background: linear-gradient(135deg, rgba(33, 150, 243, 0.1) 0%, rgba(21, 101, 192, 0.1) 100%);
+    border: 1px solid rgba(33, 150, 243, 0.3);
+    border-radius: 12px;
+    padding: 1.25rem;
+    margin-bottom: 2rem;
+    color: #1976d2;
+    font-size: 0.9rem;
+}
+
+.urgency-legend {
+    background: rgba(102, 126, 234, 0.05);
+    border-radius: 12px;
+    padding: 1.25rem;
+    margin-bottom: 2rem;
+    border: 1px solid rgba(102, 126, 234, 0.15);
+}
+
+.urgency-legend h6 {
+    color: #667eea;
+    font-weight: 600;
+    margin-bottom: 1rem;
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+}
+
+.legend-item {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    margin-bottom: 0.5rem;
+    font-size: 0.85rem;
+}
+
+.legend-item:last-child {
+    margin-bottom: 0;
+}
+
+.legend-color {
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    flex-shrink: 0;
+}
+
+.legend-color.vencido {
+    background: #dc3545;
+    animation: blink 1s infinite;
+}
+
+.legend-color.por-vencer {
+    background: #fd7e14;
+}
+
+.legend-color.proximo {
+    background: #ffc107;
+}
+
+.legend-color.normal {
+    background: #28a745;
+}
+
+/* === ESTADÍSTICAS === */
+.stats-section {
+    margin-bottom: 2.5rem;
+}
+
+.stats-row {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+    gap: 1.25rem;
+    margin-bottom: 2rem;
+}
+
+.stat-card {
+    background: var(--glass-bg);
+    border-radius: 16px;
+    padding: 1.5rem 1.25rem;
+    text-align: center;
+    border: 1px solid rgba(102, 126, 234, 0.2);
+    position: relative;
+    overflow: hidden;
+    transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.stat-card:hover {
+    transform: translateY(-4px);
+    box-shadow: 0 12px 30px rgba(102, 126, 234, 0.2);
+    border-color: rgba(102, 126, 234, 0.4);
+}
+
+.stat-icon {
+    width: 50px;
+    height: 50px;
+    margin: 0 auto 1rem;
+    background: var(--primary-gradient);
+    border-radius: 12px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: white;
+    font-size: 1.5rem;
+    box-shadow: 0 6px 15px rgba(102, 126, 234, 0.3);
+}
+
+.stat-number {
+    font-size: 2rem;
+    font-weight: 800;
+    background: var(--primary-gradient);
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
+    background-clip: text;
+    margin-bottom: 0.5rem;
+}
+
+.stat-label {
+    color: #64748b;
+    font-size: 0.8rem;
+    font-weight: 500;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+}
+
+/* === OPERACIONES === */
+.operacion-group {
+    background: var(--glass-bg);
+    border-radius: 16px;
+    padding: 1.5rem;
+    margin-bottom: 1.5rem;
+    border: 1px solid rgba(102, 126, 234, 0.15);
+    position: relative;
+    transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+    overflow: hidden;
+}
+
+.operacion-group.urgente {
+    border-left: 5px solid #dc3545;
+    background: linear-gradient(135deg, rgba(220, 53, 69, 0.05) 0%, rgba(255, 255, 255, 0.95) 100%);
+}
+
+.operacion-group.advertencia {
+    border-left: 5px solid #ffc107;
+    background: linear-gradient(135deg, rgba(255, 193, 7, 0.05) 0%, rgba(255, 255, 255, 0.95) 100%);
+}
+
+.operacion-group.info {
+    border-left: 5px solid #0dcaf0;
+    background: linear-gradient(135deg, rgba(13, 202, 240, 0.05) 0%, rgba(255, 255, 255, 0.95) 100%);
+}
+
+.operacion-group:hover {
+    transform: translateY(-3px);
+    box-shadow: var(--hover-shadow);
+    border-color: rgba(102, 126, 234, 0.3);
+}
+
+/* === HEADER DE OPERACIÓN === */
+.operacion-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    margin-bottom: 1.25rem;
+    gap: 1rem;
+}
+
+.operacion-info {
+    flex: 1;
+}
+
+/* === TÍTULO CON CLIENTE PROMINENTE === */
+.operacion-title {
+    margin-bottom: 1rem;
+}
+
+.cliente-name {
+    display: block;
+    font-size: 1.5rem;
+    font-weight: 800;
+    color: #667eea;
+    margin-bottom: 0.5rem;
+    line-height: 1.2;
+}
+
+.operacion-subtitle {
+    display: flex;
+    align-items: center;
+    gap: 1rem;
+    flex-wrap: wrap;
+}
+
+.producto-info {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    font-size: 0.9rem;
+    color: #64748b;
+}
+
+.producto-count {
+    background: rgba(102, 126, 234, 0.1);
+    color: #667eea;
+    padding: 0.25rem 0.6rem;
+    border-radius: 12px;
+    font-size: 0.75rem;
+    font-weight: 600;
+}
+
+/* === LISTA DE PRODUCTOS === */
+.productos-list {
+    margin-top: 0.75rem;
+    font-size: 0.85rem;
+    color: #495057;
+}
+
+.productos-list-title {
+    font-weight: 600;
+    color: #667eea;
+    margin-bottom: 0.5rem;
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+}
+
+.productos-items {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+}
+
+.producto-item {
+    background: rgba(102, 126, 234, 0.08);
+    color: #495057;
+    padding: 0.25rem 0.5rem;
+    border-radius: 6px;
+    font-size: 0.75rem;
+    border: 1px solid rgba(102, 126, 234, 0.15);
+}
+
+/* === BADGES DE URGENCIA === */
+.urgency-badge {
+    padding: 0.3rem 0.6rem;
+    border-radius: 12px;
+    font-size: 0.7rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+}
+
+.urgency-badge.vencido {
+    background: #dc3545;
+    color: white;
+    animation: blink 1s infinite;
+}
+
+.urgency-badge.por-vencer {
+    background: #fd7e14;
+    color: white;
+}
+
+.urgency-badge.proximo {
+    background: #ffc107;
+    color: #333;
+}
+
+/* === META INFORMACIÓN === */
+.operacion-meta {
+    color: #64748b;
+    font-size: 0.8rem;
+    line-height: 1.5;
+    margin-top: 0.5rem;
+}
+
+.operacion-meta strong {
+    color: #475569;
+}
+
+/* === BADGES DE TIPO === */
+.badge {
+    font-size: 0.8rem;
+    padding: 0.5rem 1rem;
+    border-radius: 20px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+    border: none;
+    box-shadow: 0 3px 10px rgba(0,0,0,0.15);
+}
+
+.badge-entrada {
+    background: var(--success-gradient);
+    color: white;
+}
+
+.badge-salida {
+    background: var(--danger-gradient);
+    color: white;
+}
+
+.badge-ajuste, 
+.badge-transferencia {
+    background: var(--warning-gradient);
+    color: #333;
+}
+
+/* === DETALLES === */
+.operacion-details {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 1rem;
+    margin: 1.25rem 0;
+}
+
+.detail-item {
+    background: rgba(102, 126, 234, 0.05);
+    border-radius: 10px;
+    padding: 1rem;
+    border-left: 3px solid #667eea;
+}
+
+.detail-item.fecha-info {
+    background: rgba(13, 202, 240, 0.05);
+    border-left: 3px solid #0dcaf0;
+}
+
+.detail-item.documento-info {
+    background: rgba(108, 117, 125, 0.05);
+    border-left: 3px solid #6c757d;
+}
+
+.detail-label {
+    font-weight: 600;
+    color: #667eea;
+    font-size: 0.75rem;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+    margin-bottom: 0.5rem;
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+}
+
+.detail-value {
+    color: #2d3748;
+    font-size: 0.85rem;
+    line-height: 1.4;
+}
+
+/* === FOOTER === */
+.operacion-footer {
+    display: flex;
+    justify-content: flex-end;
+    align-items: center;
+    margin-top: 1.5rem;
+    padding-top: 1.25rem;
+    border-top: 1px solid rgba(102, 126, 234, 0.1);
+}
+
+/* === BOTONES === */
+.btn {
+    border-radius: 10px;
+    padding: 0.75rem 1.5rem;
+    font-weight: 600;
+    transition: all 0.2s ease;
+    border: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    font-size: 0.85rem;
+    text-decoration: none;
+    cursor: pointer;
+}
+
+.btn:hover {
+    transform: translateY(-2px);
+    box-shadow: 0 6px 20px rgba(0,0,0,0.15);
+    text-decoration: none;
+}
+
+.btn-primary {
+    background: var(--primary-gradient);
+    color: white;
+    box-shadow: 0 4px 15px rgba(102, 126, 234, 0.3);
+}
+
+.btn-primary:hover {
+    box-shadow: 0 8px 25px rgba(102, 126, 234, 0.4);
+    color: white;
+}
+
+.btn-secondary {
+    background: linear-gradient(135deg, #64748b 0%, #475569 100%);
+    color: white;
+    box-shadow: 0 4px 15px rgba(100, 116, 139, 0.3);
+}
+
+.btn-secondary:hover {
+    box-shadow: 0 8px 25px rgba(100, 116, 139, 0.4);
+    color: white;
+}
+
+/* === ALERTAS === */
+.alert {
+    border-radius: 12px;
+    border: none;
+    padding: 1.25rem 1.5rem;
+    margin-bottom: 1.5rem;
+    font-weight: 500;
+    box-shadow: 0 4px 15px rgba(0,0,0,0.1);
+    font-size: 0.9rem;
+}
+
+.alert-success {
+    background: linear-gradient(135deg, rgba(81, 207, 102, 0.1) 0%, rgba(64, 192, 87, 0.1) 100%);
+    color: #2f855a;
+    border-left: 4px solid #51cf66;
+}
+
+.alert-info {
+    background: linear-gradient(135deg, rgba(116, 192, 252, 0.1) 0%, rgba(51, 154, 240, 0.1) 100%);
+    color: #2c5aa0;
+    border-left: 4px solid #74c0fc;
+}
+
+/* === DIVISORES === */
+.section-divider {
+    margin: 2.5rem 0;
+    text-align: center;
+    position: relative;
+}
+
+.section-divider::before {
+    content: '';
+    position: absolute;
+    top: 50%;
+    left: 0;
+    right: 0;
+    height: 2px;
+    background: linear-gradient(90deg, transparent, rgba(102, 126, 234, 0.3), transparent);
+}
+
+.section-title {
+    background: var(--glass-bg);
+    padding: 0 1.5rem;
+    color: #64748b;
+    font-weight: 600;
+    font-size: 1rem;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    position: relative;
+}
+
+/* === ANIMACIONES === */
+@keyframes slideInUp {
+    from {
+        opacity: 0;
+        transform: translateY(20px);
+    }
+    to {
+        opacity: 1;
+        transform: translateY(0);
+    }
+}
+
+@keyframes moveStripes {
+    0% {
+        transform: translateX(-100px);
+    }
+    100% {
+        transform: translateX(100px);
+    }
+}
+
+@keyframes pulse {
+    0% {
+        box-shadow: 0 0 0 0 rgba(255, 107, 107, 0.7);
+    }
+    70% {
+        box-shadow: 0 0 0 8px rgba(255, 107, 107, 0);
+    }
+    100% {
+        box-shadow: 0 0 0 0 rgba(255, 107, 107, 0);
+    }
+}
+
+@keyframes blink {
+    0%, 50% { opacity: 1; }
+    51%, 100% { opacity: 0.5; }
+}
+
+.pulse {
+    animation: pulse 2s infinite;
+}
+
+.blink {
+    animation: blink 1s infinite;
+}
+
+/* === RESPONSIVE === */
+@media (max-width: 768px) {
+    .card-body {
+        padding: 1.5rem;
+    }
+    
+    .operacion-header {
+        flex-direction: column;
+        align-items: flex-start;
+    }
+    
+    .stats-row {
+        grid-template-columns: repeat(2, 1fr);
+        gap: 1rem;
+    }
+    
+    .operacion-details {
+        grid-template-columns: 1fr;
+    }
+    
+    .operacion-footer {
+        flex-direction: column;
+        gap: 1rem;
+        align-items: stretch;
+    }
+
+    .btn {
+        width: 100%;
+        justify-content: center;
+    }
+    
+    .cliente-name {
+        font-size: 1.25rem;
+    }
+    
+    .operacion-subtitle {
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 0.5rem;
+    }
+    
+    .productos-items {
+        flex-direction: column;
+        gap: 0.25rem;
+    }
+    
+    .urgency-legend {
+        padding: 1rem;
+    }
+}
+
+@media (max-width: 480px) {
+    body {
+        font-size: 0.9rem;
+        padding: 10px 0;
+    }
+    
+    .card-header {
+        padding: 1.5rem 1rem;
+    }
+    
+    .card-header h2 {
+        font-size: 1.5rem;
+    }
+    
+    .main-card {
+        border-radius: 16px;
+        margin: 0 0.5rem;
+    }
+    
+    .stats-row {
+        grid-template-columns: 1fr;
+    }
+    
+    .cliente-name {
+        font-size: 1.1rem;
+    }
+}
