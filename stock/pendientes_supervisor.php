@@ -8,6 +8,63 @@ require_permission('stock.revision.supervisor', $pdo);
 header('Content-Type: text/html; charset=UTF-8');
 mb_internal_encoding('UTF-8');
 
+// Función para determinar urgencia
+function getUrgencyStatus($fecha_proxima, $fecha_vencimiento) {
+    $hoy = new DateTime();
+    $urgency = ['class' => '', 'text' => '', 'icon' => ''];
+    
+    if ($fecha_proxima) {
+        $fecha_llegada = new DateTime($fecha_proxima);
+        $diff_llegada = $hoy->diff($fecha_llegada);
+        $dias_llegada = $diff_llegada->days * ($fecha_llegada < $hoy ? -1 : 1);
+        
+        if ($dias_llegada < 0) {
+            $urgency = ['class' => 'text-danger fw-bold', 'text' => 'Llegada vencida', 'icon' => 'bi-exclamation-triangle-fill'];
+        } elseif ($dias_llegada <= 1) {
+            $urgency = ['class' => 'text-warning fw-bold', 'text' => 'Llegada urgente', 'icon' => 'bi-clock-fill'];
+        } elseif ($dias_llegada <= 3) {
+            $urgency = ['class' => 'text-info fw-bold', 'text' => 'Llegada próxima', 'icon' => 'bi-info-circle-fill'];
+        }
+    }
+    
+    if ($fecha_vencimiento) {
+        $fecha_venc = new DateTime($fecha_vencimiento);
+        $diff_venc = $hoy->diff($fecha_venc);
+        $dias_venc = $diff_venc->days * ($fecha_venc < $hoy ? -1 : 1);
+        
+        if ($dias_venc < 0) {
+            $urgency = ['class' => 'text-danger fw-bold blink', 'text' => 'VENCIDO', 'icon' => 'bi-exclamation-triangle-fill'];
+        } elseif ($dias_venc <= 3) {
+            $urgency = ['class' => 'text-danger fw-bold', 'text' => 'Por vencer (' . $dias_venc . 'd)', 'icon' => 'bi-exclamation-triangle-fill'];
+        } elseif ($dias_venc <= 7) {
+            $urgency = ['class' => 'text-warning fw-bold', 'text' => 'Vence pronto (' . $dias_venc . 'd)', 'icon' => 'bi-exclamation-circle-fill'];
+        }
+    }
+    
+    return $urgency;
+}
+
+// Función para formatear fechas
+function formatDate($fecha) {
+    if (!$fecha) return '<span class="text-muted small">Sin fecha</span>';
+    $date = new DateTime($fecha);
+    $hoy = new DateTime();
+    $diff = $hoy->diff($date);
+    $dias = $diff->days * ($date < $hoy ? -1 : 1);
+    
+    $formatted = $date->format('d/m/Y');
+    
+    if ($dias < 0) {
+        return '<span class="text-danger fw-bold">' . $formatted . ' <small>(Hace ' . abs($dias) . 'd)</small></span>';
+    } elseif ($dias == 0) {
+        return '<span class="text-warning fw-bold">' . $formatted . ' <small>(HOY)</small></span>';
+    } elseif ($dias <= 7) {
+        return '<span class="text-info fw-bold">' . $formatted . ' <small>(En ' . $dias . 'd)</small></span>';
+    }
+    
+    return '<span>' . $formatted . '</span>';
+}
+
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $accion = $_POST['accion'] ?? '';
     $comentario_supervisor = trim($_POST['comentario_supervisor'] ?? '');
@@ -15,681 +72,705 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $movimiento_id = isset($_POST['movimiento_id']) ? intval($_POST['movimiento_id']) : 0;
     $csrf_token = $_POST['csrf_token'] ?? '';
     $fecha_ingreso_manual = $_POST['fecha_ingreso_manual'] ?? '';
+    
+    // Arrays de edición por fila
+    $fechas_vencimiento_post = $_POST['fecha_vencimiento'] ?? [];
+    $cantidades_revisadas_post = $_POST['cantidad_revisada'] ?? [];
 
-    // Determinar si es acción de grupo o individual
-    if (!empty($grupo_operacion) && in_array($accion, ['aprobar', 'rechazar'])) {
-        $nuevo_estado = ($accion === 'aprobar') ? 'aprobado' : 'pendiente';
-        
-        $pdo->beginTransaction();
-        try {
-            if (!validate_csrf_token($csrf_token)) {
-                throw new Exception("Error de validación CSRF.");
-            }
-            // Regenerar token para el siguiente request
-            generate_csrf_token();
+    if (!in_array($accion, ['aprobar', 'rechazar'])) {
+        header("Location: pendientes_supervisor.php?error=1&msg=" . urlencode("Acción no permitida."));
+        exit;
+    }
 
-            if ($nuevo_estado === 'aprobado') {
-                $stmt_grupo = $pdo->prepare("
-                    SELECT * FROM movimientos_stock 
-                    WHERE grupo_operacion = ? AND estado = 'revisado_operario'
-                ");
-                $stmt_grupo->execute([$grupo_operacion]);
-                $movimientos_grupo = $stmt_grupo->fetchAll();
-                
-                foreach ($movimientos_grupo as $mov) {
-                    $cantidad_final = $mov['cantidad_revisada'] ?? $mov['cantidad'];
-                    $fecha_para_stock = !empty($fecha_ingreso_manual) ? $fecha_ingreso_manual : date('Y-m-d');
-
-                    // VALIDACIÓN CRÍTICA: Verificar stock disponible antes de aprobar cualquier resta (salida, ajuste negativo, transferencia origen)
-                    if ($mov['stock_id']) {
-                        $stmt_check_stock = $pdo->prepare("
-                            SELECT 
-                                s.cantidad - COALESCE((
-                                    SELECT SUM(COALESCE(m.cantidad_revisada, m.cantidad))
-                                    FROM movimientos_stock m
-                                    WHERE m.stock_id = s.id AND m.estado IN ('pendiente', 'revisado_operario') AND m.id != ?
-                                ), 0) as stock_disponible
-                            FROM stock s WHERE s.id = ?
-                            FOR UPDATE
-                        "); // FOR UPDATE bloquea la fila para evitar race conditions
-                        $stmt_check_stock->execute([$mov['id'], $mov['stock_id']]);
-                        $stock_disponible = $stmt_check_stock->fetchColumn();
-                        if ($stock_disponible === false || $cantidad_final > $stock_disponible) {
-                            throw new Exception("Stock insuficiente para el movimiento ID {$mov['id']}. Disponible: " . ($stock_disponible ?: 0) . ", Solicitado: {$cantidad_final}. La operación no puede ser aprobada.");
-                        }
-                        
-                        // Es una resta (salida, ajuste negativo, o salida por transferencia)
-                        $stmt_stock = $pdo->prepare("SELECT cantidad FROM stock WHERE id = ?");
-                        $stmt_stock->execute([$mov['stock_id']]);
-                        $stock_actual = $stmt_stock->fetchColumn();
-                        
-                        if ($stock_actual !== false) {
-                            $nueva_cantidad = $stock_actual - $cantidad_final;
-                            $stmt_update = $pdo->prepare("UPDATE stock SET cantidad = ? WHERE id = ?");
-                            $stmt_update->execute([$nueva_cantidad, $mov['stock_id']]);
-                        }
-                    } else {
-                        // Es una suma (entrada, ajuste positivo, o entrada por transferencia)
-                        $lote_buscar = $mov['lote'] ?: '';
-                        
-                        $stmt_stock = $pdo->prepare("
-                            SELECT id, cantidad FROM stock 
-                            WHERE producto_id = ? AND cliente_id = ? AND lugar_id = ? AND lote = ?
-                        ");
-                        $stmt_stock->execute([$mov['producto_id'], $mov['cliente_id'], $mov['lugar_id'], $lote_buscar]);
-                        $stock_existente = $stmt_stock->fetch();
-                        
-                        if ($stock_existente) {
-                            $nueva_cantidad = $stock_existente['cantidad'] + $cantidad_final;
-                            $stmt_update = $pdo->prepare("
-                                UPDATE stock SET cantidad = ?, fecha_ingreso = ? WHERE id = ?
-                            ");
-                            $stmt_update->execute([$nueva_cantidad, $fecha_para_stock, $stock_existente['id']]);
-                            $stock_id = $stock_existente['id'];
-                        } else {
-                            $stmt_create = $pdo->prepare("
-                                INSERT INTO stock (producto_id, cliente_id, lugar_id, cantidad, fecha_ingreso, fecha_vencimiento, lote) 
-                                VALUES (?, ?, ?, ?, ?, ?, ?)
-                            ");
-                            $stmt_create->execute([
-                                $mov['producto_id'], 
-                                $mov['cliente_id'], 
-                                $mov['lugar_id'], 
-                                $cantidad_final,
-                                $fecha_para_stock,
-                                $mov['fecha_vencimiento'], 
-                                $lote_buscar
-                            ]);
-                            $stock_id = $pdo->lastInsertId();
-                        }
-                        
-                        $stmt_mov = $pdo->prepare("UPDATE movimientos_stock SET stock_id = ? WHERE id = ?");
-                        $stmt_mov->execute([$stock_id, $mov['id']]);
-                    }
-                }
-            }
-            
-            $stmt_update = $pdo->prepare("
-                UPDATE movimientos_stock 
-                SET estado=?, comentario_supervisor=?, fecha_aprobacion=NOW() 
-                WHERE grupo_operacion=? AND estado='revisado_operario'
-            ");
-            $stmt_update->execute([$nuevo_estado, $comentario_supervisor, $grupo_operacion]);
-
-            // Si se aprueba, actualizar estado del remito a 'emitido'
-            if ($nuevo_estado === 'aprobado') {
-                $stmt_remito_upd = $pdo->prepare("UPDATE remitos SET estado = 'emitido', updated_at = NOW() WHERE grupo_operacion = ? AND estado = 'borrador'");
-                $stmt_remito_upd->execute([$grupo_operacion]);
-            }
-
-            // Notificar al operario si se devuelve
-            if ($accion === 'rechazar' && !empty($movimientos_grupo)) {
-                $operario_id = $movimientos_grupo[0]['usuario_id']; // Asumimos que el grupo es de un solo operario
-                $mensaje = "La operación '{$grupo_operacion}' fue devuelta a revisión. Motivo: " . ($comentario_supervisor ?: 'Sin comentario');
-                $url = '/stock/pendientes_operario.php';
-                crear_notificacion($pdo, $operario_id, $mensaje, $url, 'danger');
-            }
-            
-            $pdo->commit();
-            header("Location: pendientes_supervisor.php?ok=1");
-            exit;
-            
-        } catch (Exception $e) {
-            $pdo->rollBack();
-            header("Location: pendientes_supervisor.php?error=1&msg=" . urlencode($e->getMessage()));
-            exit;
+    $pdo->beginTransaction();
+    try {
+        if (!validate_csrf_token($csrf_token)) {
+            throw new Exception("Error de validación de seguridad (CSRF). Por favor reintente.");
         }
-    } elseif ($movimiento_id > 0 && in_array($accion, ['aprobar', 'rechazar'])) {
-        // Lógica para movimiento individual
-        $nuevo_estado = ($accion === 'aprobar') ? 'aprobado' : 'pendiente';
-        
-        $pdo->beginTransaction();
-        try {
-            if (!validate_csrf_token($csrf_token)) {
-                throw new Exception("Error de validación CSRF.");
-            }
-            // Regenerar token para el siguiente request
-            generate_csrf_token();
+        generate_csrf_token();
 
-            $stmt_mov = $pdo->prepare("SELECT * FROM movimientos_stock WHERE id = ? AND estado = 'revisado_operario'");
-            $stmt_mov->execute([$movimiento_id]);
-            $mov = $stmt_mov->fetch();
+        // 1. Obtener los movimientos a procesar
+        if (!empty($grupo_operacion)) {
+            $stmt_movs = $pdo->prepare("SELECT * FROM movimientos_stock WHERE grupo_operacion = ? AND estado = 'revisado_operario'");
+            $stmt_movs->execute([$grupo_operacion]);
+            $movimientos_a_procesar = $stmt_movs->fetchAll();
+        } elseif ($movimiento_id > 0) {
+            $stmt_movs = $pdo->prepare("SELECT * FROM movimientos_stock WHERE id = ? AND estado = 'revisado_operario'");
+            $stmt_movs->execute([$movimiento_id]);
+            $movimientos_a_procesar = $stmt_movs->fetchAll();
+        } else {
+            throw new Exception("No se especificó la operación a procesar.");
+        }
 
-            if (!$mov) {
-                throw new Exception("Movimiento no encontrado o ya procesado.");
-            }
+        if (empty($movimientos_a_procesar)) {
+            throw new Exception("La operación no existe o ya fue procesada anteriormente.");
+        }
 
-            if ($nuevo_estado === 'aprobado') {
-                // Aquí iría la misma lógica de actualización de stock que para un movimiento de grupo
-                // (La he omitido por brevedad, pero sería idéntica a la de arriba, solo para $mov)
-                $cantidad_final = $mov['cantidad_revisada'] ?? $mov['cantidad'];
-                $fecha_para_stock = !empty($fecha_ingreso_manual) ? $fecha_ingreso_manual : date('Y-m-d');
+        if ($accion === 'aprobar') {
+            $fecha_para_stock = !empty($fecha_ingreso_manual) ? $fecha_ingreso_manual : date('Y-m-d');
+
+            foreach ($movimientos_a_procesar as $mov) {
+                $m_id = $mov['id'];
+                
+                // Valores editados por el supervisor si se enviaron
+                $cant_final = isset($cantidades_revisadas_post[$m_id]) ? floatval($cantidades_revisadas_post[$m_id]) : floatval($mov['cantidad_revisada'] ?? $mov['cantidad']);
+                if ($cant_final < 0) {
+                    throw new Exception("La cantidad para el movimiento #{$m_id} no puede ser negativa.");
+                }
+
+                $fecha_venc_final = array_key_exists($m_id, $fechas_vencimiento_post) 
+                    ? (!empty($fechas_vencimiento_post[$m_id]) ? $fechas_vencimiento_post[$m_id] : null) 
+                    : $mov['fecha_vencimiento'];
 
                 if ($mov['stock_id']) {
-                    // VALIDACIÓN CRÍTICA CON BLOQUEO PARA MOVIMIENTO INDIVIDUAL (Restas)
+                    // VALIDACIÓN CRÍTICA: Restas (Salidas, ajustes negativos)
                     $stmt_check_stock = $pdo->prepare("
                         SELECT 
                             s.cantidad - COALESCE((
-                                SELECT SUM(COALESCE(ms.cantidad_revisada, ms.cantidad))
-                                FROM movimientos_stock ms
-                                WHERE ms.stock_id = s.id AND ms.estado IN ('pendiente', 'revisado_operario') AND ms.id != ?
+                                SELECT SUM(COALESCE(m.cantidad_revisada, m.cantidad))
+                                FROM movimientos_stock m
+                                WHERE m.stock_id = s.id AND m.estado IN ('pendiente', 'revisado_operario') AND m.id != ?
                             ), 0) as stock_disponible
                         FROM stock s WHERE s.id = ?
                         FOR UPDATE
                     ");
                     $stmt_check_stock->execute([$mov['id'], $mov['stock_id']]);
                     $stock_disponible = $stmt_check_stock->fetchColumn();
-                    if ($stock_disponible === false || $cantidad_final > $stock_disponible) {
-                        throw new Exception("Stock insuficiente para el movimiento ID {$mov['id']}. Disponible: " . ($stock_disponible ?: 0) . ", Solicitado: {$cantidad_final}. La operación no puede ser aprobada.");
+                    if ($stock_disponible === false || $cant_final > $stock_disponible) {
+                        throw new Exception("Stock insuficiente para el movimiento ID {$mov['id']}. Disponible: " . ($stock_disponible ?: 0) . ", Solicitado: {$cant_final}. La operación no puede ser aprobada.");
                     }
 
-                    $stmt_update_stock = $pdo->prepare("UPDATE stock SET cantidad = cantidad - ? WHERE id = ?");
-                    $stmt_update_stock->execute([$cantidad_final, $mov['stock_id']]);
+                    // Restar stock
+                    $stmt_stock = $pdo->prepare("SELECT cantidad FROM stock WHERE id = ?");
+                    $stmt_stock->execute([$mov['stock_id']]);
+                    $stock_actual = $stmt_stock->fetchColumn();
+                    
+                    if ($stock_actual !== false) {
+                        $nueva_cantidad = $stock_actual - $cant_final;
+                        $stmt_update_stk = $pdo->prepare("UPDATE stock SET cantidad = ? WHERE id = ?");
+                        $stmt_update_stk->execute([$nueva_cantidad, $mov['stock_id']]);
+                    }
+                    
+                    $stock_id_final = $mov['stock_id'];
                 } else {
-                    // Lógica para movimiento sin stock_id (Sumas)
+                    // Sumas (Entradas, transferencias recibidas, ajustes positivos)
                     $lote_buscar = $mov['lote'] ?: '';
-
-                    $stmt_stock = $pdo->prepare("SELECT id, cantidad FROM stock WHERE producto_id = ? AND cliente_id = ? AND lugar_id = ? AND lote = ?");
+                    
+                    $stmt_stock = $pdo->prepare("
+                        SELECT id, cantidad, fecha_vencimiento FROM stock 
+                        WHERE producto_id = ? AND cliente_id = ? AND lugar_id = ? AND lote = ?
+                    ");
                     $stmt_stock->execute([$mov['producto_id'], $mov['cliente_id'], $mov['lugar_id'], $lote_buscar]);
-                    $stock_existente = $stmt_stock->fetch();
-
+                    $stock_existente = $stmt_stock->fetch(PDO::FETCH_ASSOC);
+                    
                     if ($stock_existente) {
-                        $nueva_cantidad = $stock_existente['cantidad'] + $cantidad_final;
-                        $stmt_update = $pdo->prepare("UPDATE stock SET cantidad = ?, fecha_ingreso = ? WHERE id = ?");
-                        $stmt_update->execute([$nueva_cantidad, $fecha_para_stock, $stock_existente['id']]);
-                        $stock_id = $stock_existente['id'];
+                        $nueva_cantidad = $stock_existente['cantidad'] + $cant_final;
+                        $fecha_venc_guardar = $fecha_venc_final ?: $stock_existente['fecha_vencimiento'];
+                        
+                        $stmt_update_stk = $pdo->prepare("
+                            UPDATE stock 
+                            SET cantidad = ?, fecha_ingreso = ?, fecha_vencimiento = ? 
+                            WHERE id = ?
+                        ");
+                        $stmt_update_stk->execute([$nueva_cantidad, $fecha_para_stock, $fecha_venc_guardar, $stock_existente['id']]);
+                        $stock_id_final = $stock_existente['id'];
                     } else {
-                        $stmt_create = $pdo->prepare("INSERT INTO stock (producto_id, cliente_id, lugar_id, cantidad, fecha_ingreso, fecha_vencimiento, lote) VALUES (?, ?, ?, ?, ?, ?, ?)");
-                        $stmt_create->execute([$mov['producto_id'], $mov['cliente_id'], $mov['lugar_id'], $cantidad_final, $fecha_para_stock, $mov['fecha_vencimiento'], $lote_buscar]);
-                        $stock_id = $pdo->lastInsertId();
+                        $stmt_create = $pdo->prepare("
+                            INSERT INTO stock (producto_id, cliente_id, lugar_id, cantidad, fecha_ingreso, fecha_vencimiento, lote) 
+                            VALUES (?, ?, ?, ?, ?, ?, ?)
+                        ");
+                        $stmt_create->execute([
+                            $mov['producto_id'], 
+                            $mov['cliente_id'], 
+                            $mov['lugar_id'], 
+                            $cant_final,
+                            $fecha_para_stock,
+                            $fecha_venc_final, 
+                            $lote_buscar
+                        ]);
+                        $stock_id_final = $pdo->lastInsertId();
                     }
-                    $stmt_mov_upd = $pdo->prepare("UPDATE movimientos_stock SET stock_id = ? WHERE id = ?");
-                    $stmt_mov_upd->execute([$stock_id, $mov['id']]);
                 }
+
+                // Actualizar movimiento_stock con valores aprobados finales
+                $stmt_mov_upd = $pdo->prepare("
+                    UPDATE movimientos_stock 
+                    SET stock_id = ?,
+                        cantidad_revisada = ?,
+                        fecha_vencimiento = ?,
+                        comentario_supervisor = ?,
+                        estado = 'aprobado',
+                        fecha_aprobacion = NOW()
+                    WHERE id = ?
+                ");
+                $stmt_mov_upd->execute([
+                    $stock_id_final,
+                    $cant_final,
+                    $fecha_venc_final,
+                    $comentario_supervisor,
+                    $m_id
+                ]);
             }
 
-            $stmt_update = $pdo->prepare("
-                UPDATE movimientos_stock 
-                SET estado=?, comentario_supervisor=?, fecha_aprobacion=NOW() 
-                WHERE id=? AND estado='revisado_operario'
-            ");
-            $stmt_update->execute([$nuevo_estado, $comentario_supervisor, $movimiento_id]);
-
-            // Si se aprueba y tiene grupo_operacion, actualizar estado del remito a 'emitido'
-            if ($nuevo_estado === 'aprobado' && !empty($mov['grupo_operacion'])) {
+            // Si tiene remito asociado, pasarlo a 'emitido'
+            if (!empty($grupo_operacion)) {
                 $stmt_remito_upd = $pdo->prepare("UPDATE remitos SET estado = 'emitido', updated_at = NOW() WHERE grupo_operacion = ? AND estado = 'borrador'");
-                $stmt_remito_upd->execute([$mov['grupo_operacion']]);
+                $stmt_remito_upd->execute([$grupo_operacion]);
+            }
+        } elseif ($accion === 'rechazar') {
+            // Devolver a pendiente para que el operario lo revise y corrija
+            foreach ($movimientos_a_procesar as $mov) {
+                $m_id = $mov['id'];
+                $fecha_venc_final = array_key_exists($m_id, $fechas_vencimiento_post) && !empty($fechas_vencimiento_post[$m_id])
+                    ? $fechas_vencimiento_post[$m_id] 
+                    : $mov['fecha_vencimiento'];
+
+                $stmt_rej = $pdo->prepare("
+                    UPDATE movimientos_stock 
+                    SET estado = 'pendiente', 
+                        fecha_vencimiento = ?,
+                        comentario_supervisor = ?, 
+                        fecha_revision_operario = NULL,
+                        revisor_operario_id = NULL
+                    WHERE id = ?
+                ");
+                $stmt_rej->execute([$fecha_venc_final, $comentario_supervisor, $m_id]);
             }
 
-            // Notificar al operario si se devuelve
-            if ($accion === 'rechazar') {
-                $operario_id = $mov['usuario_id'];
-                $mensaje = "El movimiento #{$movimiento_id} fue devuelto a revisión. Motivo: " . ($comentario_supervisor ?: 'Sin comentario');
+            // Notificar al operario
+            $operario_id = $movimientos_a_procesar[0]['revisor_operario_id'] ?? $movimientos_a_procesar[0]['usuario_id'];
+            if ($operario_id) {
+                $identificador = $grupo_operacion ? "Operación '{$grupo_operacion}'" : "Movimiento #{$movimiento_id}";
+                $mensaje = "{$identificador} fue devuelto a revisión. Motivo: " . ($comentario_supervisor ?: 'Requiere corrección');
                 $url = '/stock/pendientes_operario.php';
                 crear_notificacion($pdo, $operario_id, $mensaje, $url, 'danger');
             }
-            
-            $pdo->commit();
-            header("Location: pendientes_supervisor.php?ok=1");
-            exit;
-            
-        } catch (Exception $e) {
-            $pdo->rollBack();
-            header("Location: pendientes_supervisor.php?error=1&msg=" . urlencode($e->getMessage()));
-            exit;
         }
+
+        $pdo->commit();
+        header("Location: pendientes_supervisor.php?ok=1");
+        exit;
+    } catch (Exception $e) {
+        $pdo->rollBack();
+        header("Location: pendientes_supervisor.php?error=1&msg=" . urlencode($e->getMessage()));
+        exit;
     }
 }
 
-$stmt_operaciones = $pdo->query("
+// -------------------------------------------------------------------------------------------------
+// CONSULTA DETALLADA PRODUCTO POR PRODUCTO PARA SUPERVISIÓN
+// -------------------------------------------------------------------------------------------------
+$stmt_movimientos = $pdo->query("
     SELECT 
-        m.grupo_operacion,
-        COUNT(*) as total_movimientos,
-        GROUP_CONCAT(DISTINCT m.tipo) as tipos,
-        SUM(m.cantidad) as cantidad_total,
-        SUM(COALESCE(m.cantidad_revisada, m.cantidad)) as cantidad_revisada_total,
-        GROUP_CONCAT(DISTINCT p.descripcion SEPARATOR ', ') as productos,
-        GROUP_CONCAT(DISTINCT c.razon_social SEPARATOR ', ') as clientes,
-        GROUP_CONCAT(DISTINCT COALESCE(s.lote, m.lote) SEPARATOR ', ') as lotes,
-        GROUP_CONCAT(DISTINCT CONCAT(d.nombre, ' - ', l.codigo) SEPARATOR ', ') as lugares,
-        MAX(m.comentario_operario) as comentario_operario,
-        MIN(m.id) as primer_mov_id,
-        MIN(m.fecha_creacion) as fecha_creacion, 
-        MAX(m.fecha_revision_operario) as fecha_revision_operario
+        m.*,
+        p.descripcion AS producto,
+        p.codigo AS producto_codigo,
+        p.unidad AS producto_unidad,
+        c.razon_social AS cliente,
+        CONCAT(d.nombre, ' - ', l.codigo) AS lugar_completo,
+        l.codigo AS lugar_codigo,
+        u_orig.nombre AS usuario_creador,
+        u_rev.nombre AS usuario_revisor,
+        t.nombre AS tercero_nombre,
+        t.apellido AS tercero_apellido,
+        COALESCE(s.lote, m.lote) AS lote_efectivo
     FROM movimientos_stock m
-    LEFT JOIN stock s ON m.stock_id = s.id
     LEFT JOIN productos p ON m.producto_id = p.id
     LEFT JOIN clientes c ON m.cliente_id = c.id
     LEFT JOIN lugares l ON m.lugar_id = l.id
     LEFT JOIN depositos d ON l.deposito_id = d.id
-    WHERE m.estado = 'revisado_operario' 
-    AND m.grupo_operacion IS NOT NULL 
-    AND m.grupo_operacion != ''
-    GROUP BY m.grupo_operacion
-
-    UNION ALL
-
-    SELECT
-        NULL as grupo_operacion,
-        1 as total_movimientos,
-        m.tipo as tipos,
-        m.cantidad as cantidad_total,
-        COALESCE(m.cantidad_revisada, m.cantidad) as cantidad_revisada_total,
-        p.descripcion as productos,
-        c.razon_social as clientes,
-        COALESCE(s.lote, m.lote) as lotes,
-        CONCAT(d.nombre, ' - ', l.codigo) as lugares,
-        m.comentario_operario,
-        m.id as primer_mov_id,
-        m.fecha_creacion,
-        m.fecha_revision_operario
-    FROM movimientos_stock m
+    LEFT JOIN usuarios u_orig ON m.usuario_id = u_orig.id
+    LEFT JOIN usuarios u_rev ON m.revisor_operario_id = u_rev.id
+    LEFT JOIN terceros t ON m.tercero_id = t.id
     LEFT JOIN stock s ON m.stock_id = s.id
-    LEFT JOIN productos p ON m.producto_id = p.id
-    LEFT JOIN clientes c ON m.cliente_id = c.id
-    LEFT JOIN lugares l ON m.lugar_id = l.id
-    LEFT JOIN depositos d ON l.deposito_id = d.id
     WHERE m.estado = 'revisado_operario'
-    AND (m.grupo_operacion IS NULL OR m.grupo_operacion = '')
-
-    ORDER BY fecha_revision_operario ASC
+    ORDER BY COALESCE(m.fecha_revision_operario, m.fecha_creacion) ASC, m.id ASC
 ");
-$operaciones = $stmt_operaciones->fetchAll();
+$all_movimientos = $stmt_movimientos->fetchAll(PDO::FETCH_ASSOC);
+
+// Agrupar movimientos por grupo de operación o individual
+$operaciones = [];
+foreach ($all_movimientos as $m_item) {
+    $key = !empty($m_item['grupo_operacion']) ? 'grp_' . $m_item['grupo_operacion'] : 'mov_' . $m_item['id'];
+    if (!isset($operaciones[$key])) {
+        $operaciones[$key] = [
+            'key' => $key,
+            'es_grupo' => !empty($m_item['grupo_operacion']),
+            'grupo_operacion' => $m_item['grupo_operacion'] ?? null,
+            'movimiento_id' => $m_item['id'],
+            'tipo' => $m_item['tipo'],
+            'cliente' => $m_item['cliente'],
+            'usuario_creador' => $m_item['usuario_creador'],
+            'usuario_revisor' => $m_item['usuario_revisor'],
+            'fecha_creacion' => $m_item['fecha_creacion'],
+            'fecha_revision_operario' => $m_item['fecha_revision_operario'],
+            'comentario_operario_general' => $m_item['comentario_operario'],
+            'tercero' => trim(($m_item['tercero_nombre'] ?? '') . ' ' . ($m_item['tercero_apellido'] ?? '')),
+            'items' => []
+        ];
+    }
+    $operaciones[$key]['items'][] = $m_item;
+}
 ?>
 <!DOCTYPE html>
 <html lang="es">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Aprobación de Movimientos (Supervisor)</title>
+    <title>Aprobación y Supervisión de Stock</title>
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css" rel="stylesheet">
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css">
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
+    <link href="../css/revision.css" rel="stylesheet">
     <style>
         :root {
-            --primary-gradient: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-            --success-gradient: linear-gradient(135deg, #4facfe 0%, #00f2fe 100%);
-            --danger-gradient: linear-gradient(135deg, #ff6b6b 0%, #ee5a24 100%);
-            --warning-gradient: linear-gradient(135deg, #ffc107 0%, #ff8f00 100%);
-            --card-shadow: 0 20px 60px -10px rgba(13, 28, 39, 0.4);
-            --transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+            --primary-gradient: linear-gradient(135deg, #4f46e5 0%, #7c3aed 100%);
+            --success-gradient: linear-gradient(135deg, #059669 0%, #10b981 100%);
+            --danger-gradient: linear-gradient(135deg, #dc2626 0%, #ef4444 100%);
+            --warning-gradient: linear-gradient(135deg, #d97706 0%, #f59e0b 100%);
         }
-
         body {
-            background: linear-gradient(135deg, #f5f7fa 0%, #c3cfe2 100%);
+            background: linear-gradient(135deg, #f8fafc 0%, #e2e8f0 100%);
             font-family: 'Inter', sans-serif;
             min-height: 100vh;
-            padding: 20px 0;
         }
-
         .main-card {
-            max-width: 1200px;
+            max-width: 1320px;
             margin: 0 auto;
-            background: rgba(255, 255, 255, 0.95);
-            backdrop-filter: blur(20px);
-            border-radius: 24px;
-            box-shadow: var(--card-shadow);
-            border: 1px solid rgba(255, 255, 255, 0.2);
-            overflow: hidden;
+            background: rgba(255, 255, 255, 0.98);
+            border-radius: 20px;
+            box-shadow: 0 15px 35px -5px rgba(0, 0, 0, 0.1);
         }
-
         .header-section {
             background: var(--primary-gradient);
             color: white;
-            padding: 2.5rem;
-            text-align: center;
+            padding: 2rem 2.5rem;
+            border-radius: 20px 20px 0 0;
         }
-
-        .header-title {
-            font-size: 2rem;
-            font-weight: 700;
-            margin: 0;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-        }
-
-        .header-subtitle {
-            margin: 0.5rem 0 0 0;
-            opacity: 0.9;
-            font-size: 1.1rem;
-        }
-
-        .content-section {
-            padding: 2.5rem;
-        }
-
-        .section-header {
-            display: flex;
-            align-items: center;
-            gap: 1rem;
-            margin-bottom: 2rem;
-            padding-bottom: 1rem;
-            border-bottom: 2px solid #f8f9fa;
-        }
-
-        .section-header h4 {
-            margin: 0;
-            font-weight: 600;
-        }
-
-        .grupo-card {
-            background: rgba(255, 255, 255, 0.8);
+        .op-card {
+            background: #ffffff;
+            border: 1px solid #e2e8f0;
             border-radius: 16px;
-            padding: 1.5rem;
-            margin-bottom: 1.5rem;
-            border: 1px solid rgba(0, 0, 0, 0.1);
-            box-shadow: 0 4px 15px rgba(0, 0, 0, 0.08);
-            transition: var(--transition);
-        }
-
-        .grupo-card:hover {
-            transform: translateY(-2px);
-            box-shadow: 0 8px 25px rgba(0, 0, 0, 0.12);
-        }
-
-        .grupo-header {
-            display: flex;
-            justify-content: space-between;
-            align-items: flex-start;
-            gap: 2rem;
-        }
-
-        .grupo-info {
-            flex: 1;
-            min-width: 0; /* Fix para que el text-truncate funcione dentro de un flex container */
-            overflow-wrap: break-word;
-        }
-
-        .grupo-info h5 {
-            color: #2c3e50;
-            margin-bottom: 1rem;
-            font-weight: 600;
-        }
-
-        .grupo-details p {
-            margin-bottom: 0.5rem;
-            color: #495057;
-            line-height: 1.5;
-        }
-
-        .diferencia-importante {
-            background: linear-gradient(135deg, rgba(255, 193, 7, 0.1) 0%, rgba(255, 133, 27, 0.1) 100%);
-            border: 1px solid rgba(255, 193, 7, 0.3);
-            border-radius: 8px;
-            padding: 1rem;
-            margin: 1rem 0;
-            display: flex;
-            align-items: flex-start;
-            gap: 0.5rem;
-        }
-
-        .form-section {
-            min-width: 320px;
-        }
-
-        .alert {
-            border-radius: 12px;
-            border: none;
-            padding: 1.25rem 1.5rem;
             margin-bottom: 2rem;
-            font-weight: 500;
+            box-shadow: 0 4px 12px rgba(0, 0, 0, 0.04);
+            transition: all 0.2s ease;
+            overflow: hidden;
         }
-
-        .alert-success {
-            background: linear-gradient(135deg, rgba(79, 172, 254, 0.1) 0%, rgba(0, 242, 254, 0.1) 100%);
-            color: #198754;
-            border-left: 4px solid #198754;
+        .op-card:hover {
+            box-shadow: 0 8px 24px rgba(0, 0, 0, 0.08);
+            border-color: #cbd5e1;
         }
-
-        .alert-danger {
-            background: linear-gradient(135deg, rgba(255, 107, 107, 0.1) 0%, rgba(238, 90, 36, 0.1) 100%);
-            color: #dc3545;
-            border-left: 4px solid #dc3545;
+        .op-card-header {
+            background: #f8fafc;
+            border-bottom: 1px solid #e2e8f0;
+            padding: 1.25rem 1.5rem;
         }
-
-        .alert-info {
-            background: linear-gradient(135deg, rgba(33, 150, 243, 0.1) 0%, rgba(21, 101, 192, 0.1) 100%);
-            color: #0d6efd;
-            border-left: 4px solid #0d6efd;
+        .op-card-body {
+            padding: 1.5rem;
         }
-
-        .btn {
-            border-radius: 10px;
-            padding: 0.75rem 1.5rem;
-            font-weight: 600;
-            transition: var(--transition);
-            border: none;
-            display: inline-flex;
-            align-items: center;
-            gap: 0.5rem;
-        }
-
-        .btn-success {
-            background: var(--success-gradient);
-            color: white;
-        }
-
-        .btn-danger {
-            background: var(--danger-gradient);
-            color: white;
-        }
-
-        .btn-secondary {
-            background: linear-gradient(135deg, #6c757d 0%, #495057 100%);
-            color: white;
-        }
-
-        .btn:hover {
-            transform: translateY(-1px);
-            box-shadow: 0 4px 15px rgba(0, 0, 0, 0.2);
-        }
-
-        .form-control {
-            border: 2px solid #e9ecef;
-            border-radius: 8px;
-            padding: 0.75rem;
-            transition: var(--transition);
-        }
-
-        .form-control:focus {
-            border-color: #667eea;
-            box-shadow: 0 0 0 0.2rem rgba(102, 126, 234, 0.25);
-        }
-
-        .status-badge {
-            display: inline-block;
-            padding: 0.25rem 0.75rem;
-            border-radius: 20px;
+        .table-custom {
             font-size: 0.85rem;
-            font-weight: 600;
-            background: var(--warning-gradient);
-            color: white;
+            margin-bottom: 0;
         }
-
-        @media (max-width: 768px) {
-            .grupo-header {
-                flex-direction: column;
-                gap: 1rem;
-            }
-            
-            .form-section {
-                min-width: auto;
-                width: 100%;
-            }
-            
-            .content-section {
-                padding: 1.5rem;
-            }
+        .table-custom thead th {
+            background: #f1f5f9;
+            color: #475569;
+            font-weight: 600;
+            text-transform: uppercase;
+            font-size: 0.72rem;
+            letter-spacing: 0.5px;
+            padding: 0.75rem 0.75rem;
+            border-bottom: 2px solid #cbd5e1;
+            white-space: nowrap;
+        }
+        .table-custom tbody td {
+            padding: 0.85rem 0.75rem;
+            vertical-align: middle;
+            border-bottom: 1px solid #f1f5f9;
+        }
+        .diff-tag-changed {
+            background: #fef3c7;
+            color: #b45309;
+            border: 1px solid #fde68a;
+            font-weight: 700;
+            padding: 0.2rem 0.5rem;
+            border-radius: 6px;
+            font-size: 0.72rem;
+        }
+        .diff-tag-same {
+            background: #f8fafc;
+            color: #64748b;
+            border: 1px solid #e2e8f0;
+            font-weight: 500;
+            padding: 0.2rem 0.5rem;
+            border-radius: 6px;
+            font-size: 0.72rem;
+        }
+        .approval-panel {
+            background: #f8fafc;
+            border: 1px solid #e2e8f0;
+            border-radius: 12px;
+            padding: 1.25rem;
         }
     </style>
 </head>
 <body>
-<div class="container">
-    <div class="main-card">
+<div class="container py-4">
+    <div class="main-card shadow-lg border-0">
+        <!-- Header -->
         <div class="header-section">
-            <h1 class="header-title">
-                <i class="bi bi-shield-check me-3"></i>
-                Aprobación de Movimientos
-            </h1>
-            <p class="header-subtitle">
-                Revisa y aprueba las operaciones de stock revisadas por los operarios
-            </p>
-        </div>
-        
-        <div class="content-section">
-            <?php if(isset($_GET['ok'])): ?>
-                <div class="alert alert-success">
-                    <i class="bi bi-check-circle-fill me-2"></i>
-                    ¡Operación realizada exitosamente! El stock ha sido actualizado correctamente.
+            <div class="d-flex justify-content-between align-items-center flex-wrap gap-3">
+                <div>
+                    <h1 class="h3 fw-bold mb-1 d-flex align-items-center">
+                        <i class="bi bi-shield-check me-2"></i> Aprobación y Supervisión de Stock
+                    </h1>
+                    <p class="mb-0 text-white-50">
+                        Inspecciona producto por producto, edita fechas de vencimiento de lote y confirma los cambios realizados por operarios.
+                    </p>
                 </div>
-            <?php endif; ?>
-            
-            <?php if(isset($_GET['error'])): ?>
-                <div class="alert alert-danger">
-                    <i class="bi bi-exclamation-triangle-fill me-2"></i>
-                    <strong>Error:</strong> <?= htmlspecialchars($_GET['msg'] ?? 'Error desconocido') ?>
+                <div class="d-flex gap-2">
+                    <span class="badge bg-white text-primary px-3 py-2 fs-6 shadow-sm">
+                        <i class="bi bi-hourglass-split me-1"></i> <?= count($operaciones) ?> operaciones pendientes
+                    </span>
+                    <a href="../public/dashboard.php" class="btn btn-light btn-sm px-3 shadow-sm">
+                        <i class="bi bi-house-door me-1"></i> Dashboard
+                    </a>
+                </div>
+            </div>
+        </div>
+
+        <div class="p-4">
+            <!-- Mensajes de feedback -->
+            <?php if(isset($_GET['ok'])): ?>
+                <div class="alert alert-success d-flex align-items-center shadow-sm mb-4">
+                    <i class="bi bi-check-circle-fill fs-4 me-3"></i>
+                    <div>
+                        <strong>¡Operación procesada con éxito!</strong><br>
+                        El estado del movimiento y el stock físico han sido actualizados en el sistema.
+                    </div>
                 </div>
             <?php endif; ?>
 
-            <?php if($operaciones): ?>
-                <div class="section-header">
-                    <i class="bi bi-collection text-warning"></i>
-                    <h4 class="text-warning">Operaciones Revisadas por Operarios (<?= count($operaciones) ?>)</h4>
+            <?php if(isset($_GET['error'])): ?>
+                <div class="alert alert-danger d-flex align-items-center shadow-sm mb-4">
+                    <i class="bi bi-exclamation-triangle-fill fs-4 me-3"></i>
+                    <div>
+                        <strong>Error al procesar:</strong><br>
+                        <?= htmlspecialchars($_GET['msg'] ?? 'Ocurrió un error inesperado.') ?>
+                    </div>
                 </div>
-                
+            <?php endif; ?>
+
+            <?php if(!empty($operaciones)): ?>
                 <?php foreach($operaciones as $op): ?>
-                    <div class="grupo-card">
-                        <div class="grupo-header">
-                            <div class="grupo-info">
-                                <h5>
-                                    <strong><?= $op['grupo_operacion'] ? 'Grupo:' : 'Movimiento Individual:' ?></strong> <?= htmlspecialchars($op['grupo_operacion'] ?: '#' . $op['primer_mov_id']) ?>
-                                    <span class="status-badge ms-2">REVISADO POR OPERARIO</span>
-                                </h5>
-                                <div class="grupo-details">
-                                    <p>
-                                        <strong><i class="bi bi-arrow-repeat me-1"></i>Movimientos:</strong> <?= $op['total_movimientos'] ?> |
-                                        <strong><i class="bi bi-tag me-1"></i>Tipos:</strong> <?= htmlspecialchars($op['tipos']) ?>
-                                    </p>
-                                    <p title="<?= htmlspecialchars($op['productos']) ?>">
-                                        <strong><i class="bi bi-box me-1"></i>Productos:</strong> 
-                                        <?= htmlspecialchars($op['productos']) ?>
-                                    </p>
-                                    <p>
-                                        <strong><i class="bi bi-people me-1"></i>Clientes:</strong> 
-                                        <?= htmlspecialchars($op['clientes']) ?>
-                                    </p>
-                                    <?php if(!empty($op['lotes'])): ?>
-                                    <p>
-                                        <strong><i class="bi bi-tags me-1"></i>Lotes:</strong> 
-                                        <span class="badge bg-secondary"><?= htmlspecialchars($op['lotes']) ?></span>
-                                    </p>
-                                    <?php endif; ?>
-                                    <p>
-                                        <strong><i class="bi bi-geo-alt me-1"></i>Lugares:</strong> 
-                                        <?= htmlspecialchars($op['lugares']) ?>
-                                    </p>
-                                    <p>
-                                        <strong><i class="bi bi-calculator me-1"></i>Cantidad Total:</strong> 
-                                        <?= number_format((float)$op['cantidad_total'], 3, '.', ',') ?>
-                                        
-                                        <?php if(number_format((float)$op['cantidad_revisada_total'], 3) != number_format((float)$op['cantidad_total'], 3)): ?>
-                                            → <strong>Revisada:</strong> 
-                                            <span class="text-danger fw-bold">
-                                                <?= number_format((float)$op['cantidad_revisada_total'], 3, '.', ',') ?>
+                    <?php
+                    $total_items = count($op['items']);
+                    $cant_total_reg = array_sum(array_column($op['items'], 'cantidad'));
+                    $cant_total_rev = 0;
+                    $has_modifications = false;
+                    $has_critical_dates = false;
+
+                    foreach ($op['items'] as $it) {
+                        $c_rev = floatval($it['cantidad_revisada'] ?? $it['cantidad']);
+                        $cant_total_rev += $c_rev;
+                        if (abs($c_rev - floatval($it['cantidad'])) > 0.0001) {
+                            $has_modifications = true;
+                        }
+                        $urg = getUrgencyStatus($it['fecha_proxima_llegada'], $it['fecha_vencimiento']);
+                        if ($urg['text']) $has_critical_dates = true;
+                    }
+                    $delta_total = $cant_total_rev - $cant_total_reg;
+                    ?>
+                    
+                    <div class="op-card" id="op_<?= htmlspecialchars($op['key']) ?>">
+                        <form method="post" autocomplete="off">
+                            <input type="hidden" name="csrf_token" value="<?= generate_csrf_token(); ?>">
+                            <?php if($op['es_grupo']): ?>
+                                <input type="hidden" name="grupo_operacion" value="<?= htmlspecialchars($op['grupo_operacion']) ?>">
+                            <?php else: ?>
+                                <input type="hidden" name="movimiento_id" value="<?= $op['movimiento_id'] ?>">
+                            <?php endif; ?>
+
+                            <!-- Encabezado de la Operación -->
+                            <div class="op-card-header">
+                                <div class="row align-items-center g-3">
+                                    <div class="col-md-6">
+                                        <div class="d-flex align-items-center gap-2 mb-1">
+                                            <span class="badge badge-<?= $op['tipo'] ?> px-2 py-1 fs-6">
+                                                <i class="bi bi-<?= $op['tipo'] == 'entrada' ? 'box-arrow-in-down' : ($op['tipo'] == 'salida' ? 'box-arrow-up' : 'arrow-repeat') ?> me-1"></i>
+                                                <?= ucfirst($op['tipo']) ?>
                                             </span>
-                                        <?php endif; ?>
-                                    </p>
-                                    <p>
-                                        <strong><i class="bi bi-calendar me-1"></i>Fecha Registro:</strong> 
-                                        <?= date('d/m/Y H:i', strtotime($op['fecha_creacion'])) ?>
-                                    </p>
-                                    <p>
-                                        <strong><i class="bi bi-calendar-check me-1"></i>Fecha Revisión:</strong> 
-                                        <?= date('d/m/Y H:i', strtotime($op['fecha_revision_operario'])) ?>
-                                    </p>
-                                    
-                                    <?php if(number_format((float)$op['cantidad_revisada_total'], 3) != number_format((float)$op['cantidad_total'], 3)): ?>
-                                        <div class="diferencia-importante">
-                                            <i class="bi bi-exclamation-triangle-fill text-warning"></i>
-                                            <div>
-                                                <strong>¡ATENCIÓN!</strong> La cantidad revisada difiere de la original.<br>
-                                                <strong>Diferencia:</strong> <?= number_format((float)($op['cantidad_revisada_total'] - $op['cantidad_total']), 3, '.', ',') ?><br>
-                                                <small class="text-muted">Al aprobar se aplicará la cantidad REVISADA al stock.</small>
-                                            </div>
+                                            <h5 class="mb-0 fw-bold text-dark">
+                                                <?= $op['es_grupo'] ? 'Grupo: ' . htmlspecialchars($op['grupo_operacion']) : 'Movimiento Individual #' . $op['movimiento_id'] ?>
+                                            </h5>
                                         </div>
-                                    <?php endif; ?>
+                                        <div class="small text-muted">
+                                            <strong>Cliente:</strong> <span class="text-dark fw-semibold"><?= htmlspecialchars($op['cliente'] ?: 'Varios') ?></span>
+                                            <?php if(!empty($op['tercero'])): ?>
+                                                | <strong>Tercero:</strong> <?= htmlspecialchars($op['tercero']) ?>
+                                            <?php endif; ?>
+                                        </div>
+                                    </div>
                                     
-                                    <?php if($op['comentario_operario']): ?>
-                                        <p>
-                                            <strong><i class="bi bi-chat-text me-1"></i>Comentario Operario:</strong> 
-                                            <em><?= htmlspecialchars($op['comentario_operario']) ?></em>
-                                        </p>
+                                    <div class="col-md-6 text-md-end">
+                                        <div class="small text-muted mb-1">
+                                            <i class="bi bi-person me-1"></i> Creado por: <strong><?= htmlspecialchars($op['usuario_creador'] ?: 'Desconocido') ?></strong> 
+                                            (<?= date('d/m/Y H:i', strtotime($op['fecha_creacion'])) ?>)
+                                        </div>
+                                        <div class="small text-primary">
+                                            <i class="bi bi-check-all me-1"></i> Revisado por: <strong><?= htmlspecialchars($op['usuario_revisor'] ?: 'Operario') ?></strong>
+                                            <?php if($op['fecha_revision_operario']): ?>
+                                                (<?= date('d/m/Y H:i', strtotime($op['fecha_revision_operario'])) ?>)
+                                            <?php endif; ?>
+                                        </div>
+                                    </div>
+                                </div>
+
+                                <!-- Barra de Resumen / KPIs -->
+                                <div class="d-flex flex-wrap align-items-center gap-2 mt-3 pt-2 border-top">
+                                    <span class="badge bg-light text-dark border px-2 py-1">
+                                        <i class="bi bi-boxes me-1"></i> <?= $total_items ?> <?= $total_items == 1 ? 'producto' : 'productos' ?>
+                                    </span>
+                                    <span class="badge bg-light text-dark border px-2 py-1">
+                                        Cant. Registrada: <strong><?= number_format($cant_total_reg, 3) ?></strong>
+                                    </span>
+                                    <span class="badge bg-light text-dark border px-2 py-1">
+                                        Cant. Revisada: <strong><?= number_format($cant_total_rev, 3) ?></strong>
+                                    </span>
+
+                                    <?php if($has_modifications): ?>
+                                        <span class="badge bg-warning text-dark px-2 py-1">
+                                            <i class="bi bi-exclamation-circle-fill me-1"></i> Ajuste en revisión: <?= $delta_total > 0 ? '+'.number_format($delta_total, 3) : number_format($delta_total, 3) ?>
+                                        </span>
+                                    <?php else: ?>
+                                        <span class="badge bg-success-subtle text-success border border-success-subtle px-2 py-1">
+                                            <i class="bi bi-check-circle me-1"></i> Cantidades conformes (sin diferencias)
+                                        </span>
+                                    <?php endif; ?>
+
+                                    <?php if($has_critical_dates): ?>
+                                        <span class="badge bg-danger text-white px-2 py-1">
+                                            <i class="bi bi-calendar-x-fill me-1"></i> Fechas críticas de lote detectadas
+                                        </span>
+                                    <?php endif; ?>
+
+                                    <?php if($op['es_grupo'] && !empty($op['grupo_operacion'])): ?>
+                                        <a href="../remitos/genera_remito.php?grupo_operacion=<?= urlencode($op['grupo_operacion']) ?>" target="_blank" class="badge bg-info text-white ms-auto text-decoration-none px-2 py-1">
+                                            <i class="bi bi-printer me-1"></i> Ver Remito
+                                        </a>
                                     <?php endif; ?>
                                 </div>
                             </div>
-                            
-                            <div class="form-section">
-                                <form method="post" class="d-flex flex-column gap-3">
-                                    <?php if ($op['grupo_operacion']): ?>
-                                        <input type="hidden" name="csrf_token" value="<?= generate_csrf_token(); ?>">
-                                        <input type="hidden" name="grupo_operacion" value="<?= htmlspecialchars($op['grupo_operacion']) ?>">
-                                    <?php else: ?>
-                                        <input type="hidden" name="movimiento_id" value="<?= $op['primer_mov_id'] ?>">
-                                    <?php endif; ?>
-                                    
-                                    <div>
-                                        <label class="form-label fw-semibold">
-                                            <i class="bi bi-calendar-date me-1"></i>Fecha de Ingreso (Opcional)
-                                        </label>
-                                        <input type="date" name="fecha_ingreso_manual" class="form-control" 
-                                               value="<?= date('Y-m-d') ?>"
-                                               title="Fecha real de ingreso del producto al depósito">
-                                        <small class="text-muted">Si no se cambia, se usa la fecha actual</small>
+
+                            <!-- Cuerpo con Desglose Producto por Producto -->
+                            <div class="op-card-body">
+                                <div class="table-responsive rounded-3 border mb-3">
+                                    <table class="table table-custom table-hover align-middle">
+                                        <thead>
+                                            <tr>
+                                                <th style="width: 4%;">#</th>
+                                                <th style="min-width: 220px;">Producto & Ubicación</th>
+                                                <th style="min-width: 100px;">Lote</th>
+                                                <th style="min-width: 90px;" class="text-center">Cant. Reg.</th>
+                                                <th style="min-width: 110px;" class="text-center">Cant. Operario</th>
+                                                <th style="min-width: 120px;" class="text-center">Cant. Final Aprobada</th>
+                                                <th style="min-width: 170px;">F. Vencimiento Lote (Editable)</th>
+                                                <th style="min-width: 110px;">Doc. / Llegada</th>
+                                                <th style="min-width: 160px;">Obs. Operario</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody>
+                                            <?php foreach($op['items'] as $idx => $item): ?>
+                                                <?php
+                                                $i_reg = floatval($item['cantidad']);
+                                                $i_rev = floatval($item['cantidad_revisada'] ?? $item['cantidad']);
+                                                $i_diff = $i_rev - $i_reg;
+                                                $i_urg = getUrgencyStatus($item['fecha_proxima_llegada'], $item['fecha_vencimiento']);
+                                                ?>
+                                                <tr>
+                                                    <td class="text-muted text-center fw-bold"><?= $idx + 1 ?></td>
+                                                    <td>
+                                                        <div class="fw-bold text-dark">
+                                                            <?= htmlspecialchars($item['producto']) ?>
+                                                            <?php if(!empty($item['producto_unidad'])): ?>
+                                                                <span class="badge bg-light text-dark border ms-1"><?= htmlspecialchars($item['producto_unidad']) ?></span>
+                                                            <?php endif; ?>
+                                                        </div>
+                                                        <div class="small text-muted">
+                                                            <i class="bi bi-geo-alt-fill text-danger me-1"></i><?= htmlspecialchars($item['lugar_completo'] ?? $item['lugar_codigo'] ?? 'Sin ubicación') ?>
+                                                        </div>
+                                                    </td>
+                                                    <td>
+                                                        <span class="badge bg-light text-dark border font-monospace px-2 py-1">
+                                                            <?= htmlspecialchars($item['lote_efectivo'] ?: 'Sin lote') ?>
+                                                        </span>
+                                                    </td>
+                                                    <td class="text-center text-muted fw-semibold">
+                                                        <?= number_format($i_reg, 3) ?>
+                                                    </td>
+                                                    <td class="text-center">
+                                                        <div class="fw-bold <?= abs($i_diff) > 0.0001 ? 'text-danger' : 'text-dark' ?>">
+                                                            <?= number_format($i_rev, 3) ?>
+                                                        </div>
+                                                        <div>
+                                                            <?php if(abs($i_diff) < 0.0001): ?>
+                                                                <span class="diff-tag-same">Sin cambios</span>
+                                                            <?php else: ?>
+                                                                <span class="diff-tag-changed">
+                                                                    <?= $i_diff > 0 ? '+'.number_format($i_diff, 3) : number_format($i_diff, 3) ?>
+                                                                </span>
+                                                            <?php endif; ?>
+                                                        </div>
+                                                    </td>
+                                                    <td>
+                                                        <input 
+                                                            type="number" 
+                                                            name="cantidad_revisada[<?= $item['id'] ?>]" 
+                                                            step="0.001" 
+                                                            min="0" 
+                                                            class="form-control form-control-sm text-center fw-bold border-primary shadow-none mx-auto" 
+                                                            style="max-width: 100px;"
+                                                            value="<?= $i_rev ?>"
+                                                            title="Cantidad final que impactará en el stock">
+                                                    </td>
+                                                    <td>
+                                                        <div class="d-flex flex-column gap-1">
+                                                            <input 
+                                                                type="date" 
+                                                                name="fecha_vencimiento[<?= $item['id'] ?>]" 
+                                                                class="form-control form-control-sm supervisor-venc-input" 
+                                                                value="<?= htmlspecialchars($item['fecha_vencimiento'] ?? '') ?>"
+                                                                onchange="updateSupervisorVenc(this)"
+                                                                title="Puedes editar la fecha de vencimiento del lote antes de aprobar">
+                                                            <div class="venc-status-pill">
+                                                                <?= formatDate($item['fecha_vencimiento']) ?>
+                                                            </div>
+                                                        </div>
+                                                    </td>
+                                                    <td>
+                                                        <?php if(!empty($item['numero_documento_cliente'])): ?>
+                                                            <div class="small fw-semibold text-dark">
+                                                                <i class="bi bi-file-text me-1"></i><?= htmlspecialchars($item['numero_documento_cliente']) ?>
+                                                            </div>
+                                                        <?php endif; ?>
+                                                        <?php if(!empty($item['fecha_proxima_llegada'])): ?>
+                                                            <div class="small text-muted">
+                                                                Lleg: <?= date('d/m/Y', strtotime($item['fecha_proxima_llegada'])) ?>
+                                                            </div>
+                                                        <?php endif; ?>
+                                                        <?php if(empty($item['numero_documento_cliente']) && empty($item['fecha_proxima_llegada'])): ?>
+                                                            <span class="text-muted small">-</span>
+                                                        <?php endif; ?>
+                                                    </td>
+                                                    <td>
+                                                        <?php if(!empty($item['comentario_operario'])): ?>
+                                                            <div class="small text-dark bg-light p-1 rounded border">
+                                                                <?= htmlspecialchars($item['comentario_operario']) ?>
+                                                            </div>
+                                                        <?php else: ?>
+                                                            <span class="text-muted small">Sin obs.</span>
+                                                        <?php endif; ?>
+                                                    </td>
+                                                </tr>
+                                            <?php endforeach; ?>
+                                        </tbody>
+                                    </table>
+                                </div>
+
+                                <!-- Panel de Resolución del Supervisor -->
+                                <div class="approval-panel">
+                                    <div class="row g-3 align-items-center">
+                                        <div class="col-lg-3 col-md-4">
+                                            <label class="form-label fw-semibold text-dark small mb-1">
+                                                <i class="bi bi-calendar-check text-primary me-1"></i> Fecha Ingreso Real al Stock
+                                            </label>
+                                            <input 
+                                                type="date" 
+                                                name="fecha_ingreso_manual" 
+                                                class="form-control form-control-sm bg-white" 
+                                                value="<?= date('Y-m-d') ?>"
+                                                title="Fecha efectiva que se registrará en el stock">
+                                            <small class="text-muted" style="font-size: 0.7rem;">Por defecto: fecha actual</small>
+                                        </div>
+
+                                        <div class="col-lg-5 col-md-8">
+                                            <label class="form-label fw-semibold text-dark small mb-1">
+                                                <i class="bi bi-chat-dots text-primary me-1"></i> Comentario / Resolución del Supervisor
+                                            </label>
+                                            <input 
+                                                type="text" 
+                                                name="comentario_supervisor" 
+                                                class="form-control form-control-sm bg-white" 
+                                                placeholder="Ej: Aprobado conforme inspección física / Rechazado por lote..."
+                                                maxlength="255">
+                                        </div>
+
+                                        <div class="col-lg-4 col-md-12 d-flex justify-content-end gap-2 mt-auto">
+                                            <button 
+                                                type="submit" 
+                                                name="accion" 
+                                                value="rechazar" 
+                                                class="btn btn-danger btn-sm px-3 shadow-sm"
+                                                onclick="return confirm('¿Está seguro de RECHAZAR esta operación? Se devolverá al operario para su corrección.');">
+                                                <i class="bi bi-x-circle me-1"></i> Rechazar
+                                            </button>
+                                            <button 
+                                                type="submit" 
+                                                name="accion" 
+                                                value="aprobar" 
+                                                class="btn btn-success btn-sm px-4 shadow-sm"
+                                                onclick="return confirm('¿Confirma la APROBACIÓN de esta operación y la actualización inmediata del stock?');">
+                                                <i class="bi bi-check-circle-fill me-1"></i> Aprobar y Aplicar Stock
+                                            </button>
+                                        </div>
                                     </div>
-                                    
-                                    <div>
-                                        <label class="form-label fw-semibold">
-                                            <i class="bi bi-chat-square-text me-1"></i>Comentario del Supervisor
-                                        </label>
-                                        <textarea name="comentario_supervisor" class="form-control" 
-                                                placeholder="Ingrese sus observaciones..." rows="3"></textarea>
-                                    </div>
-                                    
-                                    <div class="d-flex gap-2">
-                                        <button type="submit" name="accion" value="aprobar" 
-                                                class="btn btn-success flex-fill">
-                                            <i class="bi bi-check-circle"></i> Aprobar
-                                        </button>
-                                        <button type="submit" name="accion" value="rechazar" 
-                                                class="btn btn-danger flex-fill">
-                                            <i class="bi bi-x-circle"></i> Rechazar
-                                        </button>
-                                    </div>
-                                </form>
+                                </div>
                             </div>
-                        </div>
+                        </form>
                     </div>
                 <?php endforeach; ?>
             <?php else: ?>
-                <div class="alert alert-info text-center">
-                    <i class="bi bi-info-circle-fill me-2"></i>
-                    <div>
-                        <strong>No hay operaciones revisadas pendientes de aprobación.</strong><br>
-                        <small class="text-muted">Los operarios no han enviado operaciones para supervisión o todas han sido procesadas.</small>
-                    </div>
+                <div class="text-center py-5 bg-light rounded-4 border">
+                    <i class="bi bi-clipboard-check text-muted" style="font-size: 3.5rem;"></i>
+                    <h5 class="text-dark fw-bold mt-3 mb-1">No hay operaciones pendientes de supervisión</h5>
+                    <p class="text-muted small mb-3">
+                        Todas las operaciones revisadas por los operarios han sido procesadas o no se han enviado revisiones aún.
+                    </p>
+                    <a href="../public/dashboard.php" class="btn btn-primary btn-sm px-3 shadow-sm">
+                        <i class="bi bi-arrow-left me-1"></i> Volver al Dashboard
+                    </a>
                 </div>
             <?php endif; ?>
-
-            <div class="text-center mt-4">
-                <a href="../public/dashboard.php" class="btn btn-secondary btn-lg">
-                    <i class="bi bi-house-door"></i> Ir al Dashboard
-                </a>
-            </div>
         </div>
     </div>
 </div>
 
 <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"></script>
+<script>
+    function updateSupervisorVenc(input) {
+        const val = input.value;
+        const container = input.nextElementSibling;
+        if (!val) {
+            container.innerHTML = '<span class="text-muted small">Sin fecha</span>';
+            return;
+        }
+        const vencDate = new Date(val + 'T00:00:00');
+        const today = new Date();
+        today.setHours(0, 0, 0, 0);
+        const diffTime = vencDate - today;
+        const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
+        const formatted = vencDate.toLocaleDateString('es-AR');
+        
+        if (diffDays < 0) {
+            container.innerHTML = `<span class="text-danger fw-bold">${formatted} <small>(Vencido hace ${Math.abs(diffDays)}d)</small></span>`;
+        } else if (diffDays === 0) {
+            container.innerHTML = `<span class="text-warning fw-bold">${formatted} <small>(VENCE HOY)</small></span>`;
+        } else if (diffDays <= 7) {
+            container.innerHTML = `<span class="text-warning fw-bold">${formatted} <small>(En ${diffDays}d)</small></span>`;
+        } else {
+            container.innerHTML = `<span class="text-success fw-semibold">${formatted}</span>`;
+        }
+    }
+</script>
 </body>
 </html>

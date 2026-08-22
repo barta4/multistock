@@ -702,13 +702,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['guardar'])) {
         const clienteIdInput = document.getElementById('clienteIdInput');
 
         // Función para filtrar productos por cliente
-        function filterProductsByClient(clienteId) {
+        function filterProductsByClient(clienteId, clearSelections = false) {
             console.log('=== FILTRAR PRODUCTOS SALIDA ===');
             console.log('Cliente ID:', clienteId);
             
             if (!clienteId) {
                 filteredProducts = [];
                 updateAllProductInputs(false, 'Seleccione cliente primero...');
+                if (clearSelections) clearAllProductSelections();
                 return;
             }
 
@@ -722,33 +723,20 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['guardar'])) {
                 updateAllProductInputs(true, 'Buscar producto...');
             }
             
-            // Limpiar todas las búsquedas activas
-            clearAllProductSelections();
-            
-            // Limpiar cache de stock
-            stockData = {};
+            if (clearSelections) {
+                // Limpiar todas las búsquedas activas
+                clearAllProductSelections();
+                // Limpiar cache de stock
+                stockData = {};
+            }
         }
 
         // Función para actualizar todos los inputs de productos
         function updateAllProductInputs(enabled, placeholder) {
-            // CORRECCIÓN: Usar un selector más específico para no incluir el input del cliente.
             document.querySelectorAll('#tabla_productos .search-input').forEach(input => {
                 input.readOnly = !enabled;
                 input.placeholder = placeholder;
-                input.value = '';
-                
-                const hiddenInputs = input.parentNode.querySelectorAll('input[type="hidden"]');
-                hiddenInputs.forEach(hidden => hidden.value = '');
-                
                 hideSearchResults(input);
-                
-                // Deshabilitar select de lotes
-                const row = input.closest('tr');
-                const loteSelect = row.querySelector('.lote-select');
-                if (loteSelect) {
-                    loteSelect.disabled = true;
-                    loteSelect.innerHTML = '<option value="">Automático (FEFO)</option>';
-                }
                 
                 if (enabled) {
                     input.style.backgroundColor = '#ffffff';
@@ -1163,6 +1151,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['guardar'])) {
         }
 
         function selectClient(input, cliente) {
+            const isDifferentClient = clienteIdInput.value && clienteIdInput.value != cliente.id;
             clienteSearchInput.value = cliente.razon_social;
             document.getElementById('clienteIdInput').value = cliente.id;
             document.getElementById('clienteSearchDropdown').classList.remove('visible');
@@ -1171,7 +1160,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['guardar'])) {
             stockData = {};
 
             // Disparar el filtrado de productos
-            filterProductsByClient(document.getElementById('clienteIdInput').value);
+            filterProductsByClient(document.getElementById('clienteIdInput').value, isDifferentClient);
         }
 
         // Inicializar el campo de búsqueda de cliente si ya hay un ID
@@ -1442,12 +1431,41 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['guardar'])) {
                         productos.push(newProd);
                         
                         if (clienteIdInput.value == newProd.cliente_id) {
-                            filterProductsByClient(newProd.cliente_id);
-                        } else {
+                            filterProductsByClient(newProd.cliente_id, false);
+                            const rows = document.querySelectorAll('#tabla_productos tbody tr');
+                            let targetRow = null;
+                            for (const r of rows) {
+                                const prodId = r.querySelector('input[name="producto_id[]"]')?.value;
+                                const cant = r.querySelector('input[name="cantidad[]"]')?.value;
+                                if (!prodId && (!cant || cant === '0' || cant === '')) {
+                                    targetRow = r;
+                                    break;
+                                }
+                            }
+                            if (!targetRow) {
+                                document.getElementById('addRowBtn')?.click();
+                                const allRows = document.querySelectorAll('#tabla_productos tbody tr');
+                                targetRow = allRows[allRows.length - 1];
+                            }
+                            if (targetRow) {
+                                const sInput = targetRow.querySelector('.search-input');
+                                if (sInput) selectProduct(sInput, newProd);
+                            }
+                        } else if (!clienteIdInput.value) {
                             const cl = clientes.find(c => c.id == newProd.cliente_id);
                             if (cl) {
                                 selectClient(clienteSearchInput, cl);
+                                const firstRow = document.querySelector('#tabla_productos tbody tr');
+                                if (firstRow) {
+                                    const sInput = firstRow.querySelector('.search-input');
+                                    if (sInput) selectProduct(sInput, newProd);
+                                }
                             }
+                        } else {
+                            filterProductsByClient(clienteIdInput.value, false);
+                            const cl = clientes.find(c => c.id == newProd.cliente_id);
+                            const clName = cl ? cl.razon_social : 'otro cliente';
+                            showAlert(`Producto <strong>${newProd.descripcion}</strong> creado para <strong>${clName}</strong>.`, 'info');
                         }
 
                         bootstrap.Modal.getInstance(quickProductModal).hide();

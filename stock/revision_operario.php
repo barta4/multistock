@@ -21,6 +21,7 @@ if (!empty($grupo)) {
     $stmt = $pdo->prepare("
         SELECT m.*, 
                p.descripcion AS producto, 
+               p.codigo AS producto_codigo,
                p.unidad,
                c.razon_social AS cliente, 
                CONCAT(d.nombre, ' - ', l.codigo) AS lugar_completo,
@@ -50,7 +51,9 @@ if (!empty($grupo)) {
         // Si es un movimiento individual sin grupo
         $stmt = $pdo->prepare("
             SELECT m.*, 
-                   p.descripcion AS producto, p.unidad, 
+                   p.descripcion AS producto, 
+                   p.codigo AS producto_codigo,
+                   p.unidad, 
                    c.razon_social AS cliente, 
                    CONCAT(d.nombre, ' - ', l.codigo) AS lugar_completo, 
                    l.codigo AS lugar
@@ -63,25 +66,29 @@ if (!empty($grupo)) {
         $stmt->execute([$mov_id]);
         $mov = $stmt->fetch();
         $movimientos = $mov ? [$mov] : [];
-        $es_grupo = true;
+        $es_grupo = false;
     }
 }
 
 // Solución segura para obtener lotes de salidas sin romper la consulta principal
 foreach ($movimientos as $key => $movimiento) {
     if ($movimiento['tipo'] === 'salida' && !empty($movimiento['stock_id'])) {
-        $stmt_lote = $pdo->prepare("SELECT lote FROM stock WHERE id = ?");
+        $stmt_lote = $pdo->prepare("SELECT lote, fecha_vencimiento FROM stock WHERE id = ?");
         $stmt_lote->execute([$movimiento['stock_id']]);
-        $lote_salida = $stmt_lote->fetchColumn();
-        if ($lote_salida) {
-            // Añadimos el lote al array del movimiento para usarlo en la vista
-            $movimientos[$key]['lote_salida'] = $lote_salida;
+        $stock_info = $stmt_lote->fetch(PDO::FETCH_ASSOC);
+        if ($stock_info) {
+            if ($stock_info['lote']) {
+                $movimientos[$key]['lote_salida'] = $stock_info['lote'];
+            }
+            if (empty($movimiento['fecha_vencimiento']) && !empty($stock_info['fecha_vencimiento'])) {
+                $movimientos[$key]['fecha_vencimiento'] = $stock_info['fecha_vencimiento'];
+            }
         }
     }
 }
 
 if (!$movimientos) { 
-    echo "Movimiento(s) no encontrado(s)."; 
+    echo "Movimiento(s) no encontrado(s) o ya han sido revisados."; 
     exit; 
 }
 
@@ -117,9 +124,9 @@ function getUrgencyStatus($fecha_proxima, $fecha_vencimiento) {
         if ($dias_venc < 0) {
             $urgency = ['class' => 'text-danger fw-bold blink', 'text' => 'VENCIDO', 'icon' => 'bi-exclamation-triangle-fill'];
         } elseif ($dias_venc <= 3) {
-            $urgency = ['class' => 'text-danger fw-bold', 'text' => 'Por vencer', 'icon' => 'bi-exclamation-triangle-fill'];
+            $urgency = ['class' => 'text-danger fw-bold', 'text' => 'Por vencer (' . $dias_venc . 'd)', 'icon' => 'bi-exclamation-triangle-fill'];
         } elseif ($dias_venc <= 7) {
-            $urgency = ['class' => 'text-warning fw-bold', 'text' => 'Vence pronto', 'icon' => 'bi-exclamation-circle-fill'];
+            $urgency = ['class' => 'text-warning fw-bold', 'text' => 'Vence pronto (' . $dias_venc . 'd)', 'icon' => 'bi-exclamation-circle-fill'];
         }
     }
     
@@ -137,11 +144,11 @@ function formatDate($fecha) {
     $formatted = $date->format('d/m/Y');
     
     if ($dias < 0) {
-        return '<span class="text-danger fw-bold">' . $formatted . ' <small>(Hace ' . abs($dias) . ' días)</small></span>';
+        return '<span class="text-danger fw-bold">' . $formatted . ' <small>(Hace ' . abs($dias) . ' d)</small></span>';
     } elseif ($dias == 0) {
         return '<span class="text-warning fw-bold">' . $formatted . ' <small>(HOY)</small></span>';
     } elseif ($dias <= 7) {
-        return '<span class="text-info fw-bold">' . $formatted . ' <small>(En ' . $dias . ' días)</small></span>';
+        return '<span class="text-info fw-bold">' . $formatted . ' <small>(En ' . $dias . ' d)</small></span>';
     }
     
     return '<span>' . $formatted . '</span>';
@@ -156,6 +163,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if ($es_grupo) {
             // Procesar múltiples movimientos
             $cantidades_revisadas = $_POST['cantidad_revisada'] ?? [];
+            $fechas_vencimiento = $_POST['fecha_vencimiento'] ?? [];
             $comentarios = $_POST['comentario_operario'] ?? [];
             $comentario_general = trim($_POST['comentario_general'] ?? '');
 
@@ -163,11 +171,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             foreach ($movimientos as $i => $movimiento) {
                 $cantidad_revisada = floatval($cantidades_revisadas[$i] ?? 0);
                 if ($cantidad_revisada < 0) {
-                    $errores[] = "La cantidad del producto '" . $movimiento['producto'] . "' no puede ser negativa.";
+                    $errores[] = "La cantidad del producto '" . htmlspecialchars($movimiento['producto']) . "' no puede ser negativa.";
                 }
                 // VALIDACIÓN CRÍTICA: Para salidas, la cantidad revisada no puede ser mayor a la original.
                 if ($movimiento['tipo'] === 'salida' && $cantidad_revisada > $movimiento['cantidad']) {
-                    $errores[] = "Para el producto '" . $movimiento['producto'] . "', la cantidad revisada (" . $cantidad_revisada . ") no puede ser mayor que la cantidad de salida original (" . $movimiento['cantidad'] . ").";
+                    $errores[] = "Para el producto '" . htmlspecialchars($movimiento['producto']) . "', la cantidad revisada (" . $cantidad_revisada . ") no puede ser mayor que la cantidad de salida original (" . $movimiento['cantidad'] . ").";
                 }
             }
 
@@ -178,6 +186,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 try {
                     foreach ($movimientos as $i => $movimiento) {
                         $cantidad_revisada = floatval($cantidades_revisadas[$i] ?? 0);
+                        $fecha_venc_item = !empty($fechas_vencimiento[$i]) ? $fechas_vencimiento[$i] : null;
                         $comentario_individual = trim($comentarios[$i] ?? '');
                         
                         $comentario_final = $comentario_individual;
@@ -187,25 +196,33 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
                         $stmt_update = $pdo->prepare("
                             UPDATE movimientos_stock 
-                            SET cantidad_revisada = ?, comentario_operario = ?, estado = 'revisado_operario', fecha_revision_operario = NOW(), revisor_operario_id = ?
+                            SET cantidad_revisada = ?, 
+                                fecha_vencimiento = ?,
+                                comentario_operario = ?, 
+                                estado = 'revisado_operario', 
+                                fecha_revision_operario = NOW(), 
+                                revisor_operario_id = ?
                             WHERE id = ?
                         ");
-                        $stmt_update->execute([$cantidad_revisada, $comentario_final, $_SESSION['user_id'], $movimiento['id']]);
+                        $stmt_update->execute([
+                            $cantidad_revisada, 
+                            $fecha_venc_item, 
+                            $comentario_final, 
+                            $_SESSION['user_id'], 
+                            $movimiento['id']
+                        ]);
                     }
 
                     $pdo->commit();
 
                     // --- CREAR NOTIFICACIÓN ---
-                    // 1. Obtener IDs de supervisores y admins
                     $stmt_users = $pdo->query("SELECT u.id FROM usuarios u JOIN roles r ON u.rol_id = r.id WHERE r.nombre IN ('admin', 'supervisor')");
                     $supervisores_ids = $stmt_users->fetchAll(PDO::FETCH_COLUMN);
 
-                    // 2. Crear el mensaje y la URL
                     $nombre_operario = $_SESSION['username'] ?? 'Un operario';
                     $mensaje = "{$nombre_operario} ha enviado una operación para su aprobación.";
                     $url = '/stock/pendientes_supervisor.php';
 
-                    // 3. Llamar a la función para crear la notificación
                     crear_notificacion($pdo, $supervisores_ids, $mensaje, $url, 'warning');
 
                     header("Location: pendientes_operario.php?ok=1");
@@ -217,56 +234,70 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
         } else {
             // Procesar movimiento individual
-            $cantidad_revisada = floatval($_POST['cantidad_revisada']);
-            $comentario_operario = trim($_POST['comentario_operario']);
+            $cantidad_revisada = floatval($_POST['cantidad_revisada'] ?? 0);
+            $fecha_vencimiento = !empty($_POST['fecha_vencimiento']) ? $_POST['fecha_vencimiento'] : null;
+            $comentario_operario = trim($_POST['comentario_operario'] ?? '');
 
-        if ($mov['tipo'] === 'salida' && $cantidad_revisada > $mov['cantidad']) {
-            $error = "La cantidad revisada (" . $cantidad_revisada . ") no puede ser mayor que la cantidad de salida original (" . $mov['cantidad'] . ").";
-        } elseif ($cantidad_revisada < 0) {
-            $error = "La cantidad no puede ser negativa.";
-        } else {
-            $stmt = $pdo->prepare("
-                UPDATE movimientos_stock 
-                SET cantidad_revisada=?, comentario_operario=?, estado='revisado_operario', fecha_revision_operario=NOW(), revisor_operario_id=?
-                WHERE id=?
-            ");
-            $stmt->execute([$cantidad_revisada, $comentario_operario, $_SESSION['user_id'], $mov['id']]);
-            header("Location: pendientes_operario.php?ok=1");
-            exit;
+            if ($mov['tipo'] === 'salida' && $cantidad_revisada > $mov['cantidad']) {
+                $error = "La cantidad revisada (" . $cantidad_revisada . ") no puede ser mayor que la cantidad de salida original (" . $mov['cantidad'] . ").";
+            } elseif ($cantidad_revisada < 0) {
+                $error = "La cantidad no puede ser negativa.";
+            } else {
+                $stmt = $pdo->prepare("
+                    UPDATE movimientos_stock 
+                    SET cantidad_revisada = ?, 
+                        fecha_vencimiento = ?,
+                        comentario_operario = ?, 
+                        estado = 'revisado_operario', 
+                        fecha_revision_operario = NOW(), 
+                        revisor_operario_id = ?
+                    WHERE id = ?
+                ");
+                $stmt->execute([$cantidad_revisada, $fecha_vencimiento, $comentario_operario, $_SESSION['user_id'], $mov['id']]);
+                
+                // Notificar a supervisores
+                $stmt_users = $pdo->query("SELECT u.id FROM usuarios u JOIN roles r ON u.rol_id = r.id WHERE r.nombre IN ('admin', 'supervisor')");
+                $supervisores_ids = $stmt_users->fetchAll(PDO::FETCH_COLUMN);
+                $nombre_operario = $_SESSION['username'] ?? 'Un operario';
+                crear_notificacion($pdo, $supervisores_ids, "{$nombre_operario} ha revisado el movimiento #{$mov['id']}.", '/stock/pendientes_supervisor.php', 'warning');
+
+                header("Location: pendientes_operario.php?ok=1");
+                exit;
+            }
         }
     }
-}
 }
 
 // Para formulario individual
 $cantidad_revisada = $mov['cantidad_revisada'] ?? $mov['cantidad'];
 $comentario_operario = $mov['comentario_operario'] ?? '';
+$fecha_vencimiento_val = $mov['fecha_vencimiento'] ?? '';
 ?>
 <!DOCTYPE html>
 <html lang="es">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title><?= $es_grupo ? 'Revisión de Operación Multi-producto' : 'Revisión de Movimiento' ?></title>
+    <title><?= $es_grupo ? 'Revisión de Operación Multi-producto' : 'Revisión de Movimiento Individual' ?></title>
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css" rel="stylesheet">
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css">
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
     <link href="../css/revision.css" rel="stylesheet">
 </head>
 <body>
-    <div class="container">
-        <div class="main-card">
+    <div class="container py-3">
+        <div class="main-card shadow-lg border-0 rounded-4">
             <div class="card-header">
                 <h2>
                     <i class="bi bi-clipboard-check me-2"></i>
-                    <?= $es_grupo ? 'Revisión de Operación Multi-producto' : 'Revisión de Movimiento' ?>
+                    <?= $es_grupo ? 'Revisión de Operación Multi-producto' : 'Revisión de Movimiento Individual' ?>
                 </h2>
-                <?php if($es_grupo): ?>
-                    <p>Revisa y confirma todos los productos de la operación</p>
-                <?php endif; ?>
+                <p class="mb-0 text-white-50">
+                    <?= $es_grupo ? 'Verifica cantidades físicas, edita fechas de vencimiento de lote y registra observaciones de cada producto' : 'Confirma los datos físicos del movimiento antes de enviarlo al supervisor' ?>
+                </p>
             </div>
             
-            <div class="card-body">
+            <div class="card-body p-4">
 
                 <?php 
                 // Determinar si hay urgencias en el grupo/movimiento
@@ -274,189 +305,201 @@ $comentario_operario = $mov['comentario_operario'] ?? '';
                 $tipo_urgencia = '';
                 $mensaje_urgencia = '';
 
-                if ($es_grupo) {
-                    foreach ($movimientos as $movimiento) {
-                        $urgency = getUrgencyStatus($movimiento['fecha_proxima_llegada'], $movimiento['fecha_vencimiento']);
-                        if ($urgency['text']) {
-                            $hay_urgencias = true;
-                            if (strpos($urgency['text'], 'vencid') !== false) {
-                                $tipo_urgencia = 'urgency-alert';
-                                $mensaje_urgencia = '¡ATENCIÓN CRÍTICA! Hay productos vencidos o con llegadas atrasadas en esta operación.';
-                                break;
-                            } elseif (strpos($urgency['text'], 'urgente') !== false || strpos($urgency['text'], 'vencer') !== false) {
-                                $tipo_urgencia = 'urgency-warning';
-                                $mensaje_urgencia = '¡ATENCIÓN! Hay productos con fechas críticas en esta operación.';
-                            } elseif (!$tipo_urgencia && strpos($urgency['text'], 'próxima') !== false) {
-                                $tipo_urgencia = 'urgency-info';
-                                $mensaje_urgencia = 'Información: Hay productos con fechas próximas en esta operación.';
-                            }
-                        }
-                    }
-                } else {
-                    $urgency = getUrgencyStatus($mov['fecha_proxima_llegada'], $mov['fecha_vencimiento']);
+                foreach ($movimientos as $movimiento) {
+                    $urgency = getUrgencyStatus($movimiento['fecha_proxima_llegada'], $movimiento['fecha_vencimiento']);
                     if ($urgency['text']) {
                         $hay_urgencias = true;
-                        if (strpos($urgency['text'], 'vencid') !== false) {
+                        if (strpos($urgency['text'], 'vencid') !== false || strpos($urgency['text'], 'VENCIDO') !== false) {
                             $tipo_urgencia = 'urgency-alert';
-                            $mensaje_urgencia = '¡ATENCIÓN CRÍTICA! Este producto está vencido o tiene llegada atrasada.';
+                            $mensaje_urgencia = '¡ATENCIÓN CRÍTICA! Hay productos con lote vencido o llegada atrasada en esta operación.';
+                            break;
                         } elseif (strpos($urgency['text'], 'urgente') !== false || strpos($urgency['text'], 'vencer') !== false) {
                             $tipo_urgencia = 'urgency-warning';
-                            $mensaje_urgencia = '¡ATENCIÓN! Este producto tiene fechas críticas.';
-                        } else {
+                            $mensaje_urgencia = '¡ATENCIÓN! Hay productos con fechas críticas o próximas a vencer.';
+                        } elseif (!$tipo_urgencia && strpos($urgency['text'], 'próxima') !== false) {
                             $tipo_urgencia = 'urgency-info';
-                            $mensaje_urgencia = 'Información: Este producto tiene fechas próximas.';
+                            $mensaje_urgencia = 'Información: Hay productos con fechas próximas de llegada.';
                         }
                     }
                 }
                 ?>
 
                 <?php if($hay_urgencias): ?>
-                    <div class="<?= $tipo_urgencia ?>">
+                    <div class="<?= $tipo_urgencia ?> mb-3">
                         <i class="bi bi-exclamation-triangle-fill me-2"></i>
                         <?= $mensaje_urgencia ?>
                     </div>
                 <?php endif; ?>
 
                 <?php if($error): ?>
-                    <div class="alert alert-danger">
+                    <div class="alert alert-danger shadow-sm">
                         <i class="bi bi-exclamation-triangle-fill me-2"></i>
                         <?= $error ?>
                     </div>
                 <?php endif; ?>
 
                 <?php if($es_grupo): ?>
-                    <!-- Información del Grupo -->
-                    <div class="info-group">
-                        <h5>
-                            <i class="bi bi-info-circle"></i>Información de la Operación
-                        </h5>
-                        <div class="info-row">
-                            <span class="info-label">Tipo de Operación:</span>
-                            <span class="info-value">
-                                <span class="badge badge-<?= $tipo_operacion ?>">
-                                    <i class="bi bi-<?= $tipo_operacion == 'entrada' ? 'box-arrow-in-down' : ($tipo_operacion == 'salida' ? 'box-arrow-up' : 'arrow-repeat') ?>"></i>
-                                    <?= ucfirst($tipo_operacion) ?>
-                                </span>
+                    <!-- Resumen de la Operación -->
+                    <div class="info-group mb-4">
+                        <div class="d-flex justify-content-between align-items-center mb-3">
+                            <h5 class="mb-0 text-primary">
+                                <i class="bi bi-info-circle me-1"></i> Resumen de la Operación
+                            </h5>
+                            <span class="badge badge-<?= $tipo_operacion ?> px-3 py-2 fs-6">
+                                <i class="bi bi-<?= $tipo_operacion == 'entrada' ? 'box-arrow-in-down' : ($tipo_operacion == 'salida' ? 'box-arrow-up' : 'arrow-repeat') ?> me-1"></i>
+                                <?= ucfirst($tipo_operacion) ?>
                             </span>
                         </div>
-                        <div class="info-row">
-                            <span class="info-label">ID de Grupo:</span>
-                            <span class="info-value"><code><?= htmlspecialchars($grupo) ?></code></span>
-                        </div>
-                        <div class="info-row">
-                            <span class="info-label">Total de Productos:</span>
-                            <span class="info-value"><strong><?= count($movimientos) ?></strong> productos</span>
-                        </div>
-                        <div class="info-row">
-                            <span class="info-label">Cantidad Total:</span>
-                            <span class="info-value"><strong><?= number_format($cantidad_total, 3) ?></strong></span>
+                        <div class="row g-3">
+                            <div class="col-md-3 col-sm-6">
+                                <div class="p-2 bg-light rounded-3 border">
+                                    <small class="text-muted d-block">ID de Grupo</small>
+                                    <code class="fw-bold text-dark"><?= htmlspecialchars($grupo) ?></code>
+                                </div>
+                            </div>
+                            <div class="col-md-3 col-sm-6">
+                                <div class="p-2 bg-light rounded-3 border">
+                                    <small class="text-muted d-block">Total Productos</small>
+                                    <strong class="text-primary"><?= count($movimientos) ?> items</strong>
+                                </div>
+                            </div>
+                            <div class="col-md-3 col-sm-6">
+                                <div class="p-2 bg-light rounded-3 border">
+                                    <small class="text-muted d-block">Cantidad Total Registrada</small>
+                                    <strong class="text-dark"><?= number_format($cantidad_total, 3) ?></strong>
+                                </div>
+                            </div>
+                            <div class="col-md-3 col-sm-6">
+                                <div class="p-2 bg-light rounded-3 border">
+                                    <small class="text-muted d-block">Cliente Principal</small>
+                                    <span class="text-dark fw-semibold text-truncate d-block" title="<?= htmlspecialchars($mov['cliente'] ?? '') ?>">
+                                        <?= htmlspecialchars($mov['cliente'] ?? 'Varios') ?>
+                                    </span>
+                                </div>
+                            </div>
                         </div>
                     </div>
 
                     <form method="post" autocomplete="off" id="revisionForm">
                         <input type="hidden" name="csrf_token" value="<?= generate_csrf_token(); ?>">
-                        <!-- Tabla de Productos -->
-                        <div class="table-container">
+                        
+                        <!-- Tabla Detallada Producto por Producto -->
+                        <div class="table-container mb-4">
+                            <div class="d-flex justify-content-between align-items-center p-3 bg-light border-bottom">
+                                <h6 class="mb-0 fw-bold text-dark">
+                                    <i class="bi bi-boxes me-2 text-primary"></i>Detalle de Productos y Lotes
+                                </h6>
+                                <span class="badge bg-white text-secondary border">
+                                    Edita la cantidad revisada y la fecha de vencimiento si difieren del físico
+                                </span>
+                            </div>
                             <div class="table-responsive">
-                                <table class="table">
+                                <table class="table table-hover align-middle mb-0" id="tabla_revision">
                                     <thead>
                                         <tr>
-                                            <th>Producto</th>
-                                            <th>Cliente</th>
-                                            <th>Lote</th>
-                                            <th>Cant. Reg.</th>
-                                            <th>Cant. Rev.</th>
-                                            <th>Fechas</th>
-                                            <th>Doc.</th>
-                                            <th>Observaciones</th>
+                                            <th style="width: 5%;">#</th>
+                                            <th style="min-width: 200px;">Producto & Ubicación</th>
+                                            <th style="min-width: 130px;">Cliente</th>
+                                            <th style="min-width: 100px;">Lote</th>
+                                            <th style="min-width: 100px;" class="text-center">Cant. Reg.</th>
+                                            <th style="min-width: 140px;" class="text-center">Cant. Revisada</th>
+                                            <th style="min-width: 180px;">F. Vencimiento (Editable)</th>
+                                            <th style="min-width: 120px;">Doc. / Llegada</th>
+                                            <th style="min-width: 180px;">Obs. Producto</th>
                                         </tr>
                                     </thead>
                                     <tbody>
                                         <?php foreach($movimientos as $i => $movimiento): ?>
                                         <?php 
-                                        $urgency = getUrgencyStatus($movimiento['fecha_proxima_llegada'], $movimiento['fecha_vencimiento']);
-                                        $fecha_class = '';
-                                        if (strpos($urgency['class'], 'danger') !== false) {
-                                            $fecha_class = 'fecha-urgente';
-                                        } elseif (strpos($urgency['class'], 'warning') !== false) {
-                                            $fecha_class = 'fecha-advertencia';
-                                        } elseif (strpos($urgency['class'], 'info') !== false) {
-                                            $fecha_class = 'fecha-info';
-                                        }
+                                        $lote_a_mostrar = $movimiento['lote_salida'] ?? $movimiento['lote'];
+                                        $cant_reg = floatval($movimiento['cantidad']);
+                                        $cant_rev = floatval($movimiento['cantidad_revisada'] ?? $movimiento['cantidad']);
+                                        $diff = $cant_rev - $cant_reg;
                                         ?>
-                                        <tr>
+                                        <tr data-row-index="<?= $i ?>">
+                                            <td class="text-muted fw-semibold text-center"><?= $i + 1 ?></td>
                                             <td>
                                                 <div class="producto-info">
-                                                    <div class="producto-nombre">
+                                                    <div class="producto-nombre fw-semibold text-primary">
                                                         <?= htmlspecialchars($movimiento['producto']) ?>
+                                                        <?php if(!empty($movimiento['unidad'])): ?>
+                                                            <span class="badge bg-light text-dark border ms-1"><?= htmlspecialchars($movimiento['unidad']) ?></span>
+                                                        <?php endif; ?>
                                                     </div>
-                                                    <div class="producto-detalles">
-                                                        <i class="bi bi-geo-alt"></i> <?= htmlspecialchars($movimiento['lugar_completo']) ?>
+                                                    <div class="producto-detalles small text-muted">
+                                                        <i class="bi bi-geo-alt-fill text-danger me-1"></i><?= htmlspecialchars($movimiento['lugar_completo'] ?? $movimiento['lugar']) ?>
                                                     </div>
                                                 </div>
                                             </td>
                                             <td>
-                                                <small><?= htmlspecialchars($movimiento['cliente']) ?></small>
+                                                <small class="fw-semibold text-secondary"><?= htmlspecialchars($movimiento['cliente']) ?></small>
                                             </td>
                                             <td>
-                                                <span class="badge bg-light">
-                                                    <?php
-                                                    // Priorizar el lote de salida si existe, si no, el lote de entrada
-                                                    $lote_a_mostrar = $movimiento['lote_salida'] ?? $movimiento['lote'];
-                                                    echo htmlspecialchars($lote_a_mostrar ?: 'Sin lote');
-                                                    ?>
+                                                <span class="badge bg-light text-dark border font-monospace px-2 py-1">
+                                                    <?= htmlspecialchars($lote_a_mostrar ?: 'Sin lote') ?>
                                                 </span>
                                             </td>
                                             <td class="text-center">
-                                                <strong><?= number_format($movimiento['cantidad'], 2) ?></strong>
+                                                <strong class="fs-6 text-dark"><?= number_format($cant_reg, 3) ?></strong>
                                             </td>
                                             <td>
-                                                <input 
-                                                    type="number" 
-                                                    name="cantidad_revisada[]" 
-                                                    required 
-                                                    step="0.001" 
-                                                    min="0" 
-                                                    class="form-control cantidad-input"
-                                                    value="<?= floatval($movimiento['cantidad_revisada'] ?? $movimiento['cantidad']) ?>">
+                                                <div class="d-flex flex-column align-items-center gap-1">
+                                                    <input 
+                                                        type="number" 
+                                                        name="cantidad_revisada[]" 
+                                                        required 
+                                                        step="0.001" 
+                                                        min="0" 
+                                                        class="form-control form-control-sm text-center fw-bold cantidad-input shadow-none"
+                                                        data-original="<?= $cant_reg ?>"
+                                                        value="<?= $cant_rev ?>"
+                                                        oninput="updateRowDiff(this)">
+                                                    <span class="diff-badge badge <?= abs($diff) < 0.0001 ? 'bg-light text-muted border' : ($diff < 0 ? 'bg-warning text-dark' : 'bg-info text-dark') ?>" style="font-size: 0.68rem;">
+                                                        <?= abs($diff) < 0.0001 ? 'Sin cambios' : ($diff > 0 ? '+'.number_format($diff, 3) : number_format($diff, 3)) ?>
+                                                    </span>
+                                                </div>
                                             </td>
-                                            <td class="fecha-cell <?= $fecha_class ?>">
-                                                <?php if($movimiento['fecha_vencimiento']): ?>
-                                                    <div class="fecha-detalle">
-                                                        <i class="bi bi-calendar-x"></i>
-                                                        <strong>Venc:</strong> <?= formatDate($movimiento['fecha_vencimiento']) ?>
+                                            <td>
+                                                <div class="d-flex flex-column gap-1">
+                                                    <input 
+                                                        type="date" 
+                                                        name="fecha_vencimiento[]" 
+                                                        class="form-control form-control-sm fecha-venc-input"
+                                                        value="<?= htmlspecialchars($movimiento['fecha_vencimiento'] ?? '') ?>"
+                                                        onchange="updateVencStatus(this)"
+                                                        title="Modificar fecha de vencimiento si el lote físico indica otra">
+                                                    <div class="venc-status-container">
+                                                        <?php if($movimiento['fecha_vencimiento']): ?>
+                                                            <?= formatDate($movimiento['fecha_vencimiento']) ?>
+                                                        <?php else: ?>
+                                                            <small class="text-muted">Sin vencimiento</small>
+                                                        <?php endif; ?>
                                                     </div>
-                                                <?php endif; ?>
-                                                <?php if($movimiento['fecha_proxima_llegada']): ?>
-                                                    <div class="fecha-detalle">
-                                                        <i class="bi bi-calendar-event"></i>
-                                                        <strong>Lleg:</strong> <?= formatDate($movimiento['fecha_proxima_llegada']) ?>
-                                                    </div>
-                                                <?php endif; ?>
-                                                <?php if($urgency['text']): ?>
-                                                    <div class="<?= $urgency['class'] ?>" style="font-size: 0.7rem;">
-                                                        <i class="<?= $urgency['icon'] ?>"></i>
-                                                        <?= $urgency['text'] ?>
-                                                    </div>
-                                                <?php endif; ?>
+                                                </div>
                                             </td>
                                             <td>
                                                 <?php if($movimiento['numero_documento_cliente']): ?>
-                                                    <span class="documento-cliente">
-                                                        <?= htmlspecialchars($movimiento['numero_documento_cliente']) ?>
+                                                    <span class="documento-cliente mb-1 d-inline-block">
+                                                        <i class="bi bi-file-earmark-text me-1"></i><?= htmlspecialchars($movimiento['numero_documento_cliente']) ?>
                                                     </span>
-                                                <?php else: ?>
-                                                    <small class="text-muted">-</small>
+                                                <?php endif; ?>
+                                                <?php if($movimiento['fecha_proxima_llegada']): ?>
+                                                    <div class="small text-muted">
+                                                        <i class="bi bi-calendar-event me-1"></i>Llegada: <?= date('d/m/Y', strtotime($movimiento['fecha_proxima_llegada'])) ?>
+                                                    </div>
+                                                <?php endif; ?>
+                                                <?php if(!$movimiento['numero_documento_cliente'] && !$movimiento['fecha_proxima_llegada']): ?>
+                                                    <span class="text-muted small">-</span>
                                                 <?php endif; ?>
                                             </td>
                                             <td>
                                                 <input 
                                                     type="text" 
                                                     name="comentario_operario[]" 
-                                                    class="form-control" 
+                                                    class="form-control form-control-sm" 
                                                     value="<?= htmlspecialchars($movimiento['comentario_operario'] ?? '') ?>" 
                                                     maxlength="255" 
-                                                    placeholder="Observaciones">
+                                                    placeholder="Observación...">
                                             </td>
                                         </tr>
                                         <?php endforeach; ?>
@@ -465,181 +508,190 @@ $comentario_operario = $mov['comentario_operario'] ?? '';
                             </div>
                         </div>
 
-                        <!-- Comentario General -->
-                        <div class="info-group">
-                            <h6>
-                                <i class="bi bi-chat-text"></i>Comentario General
+                        <!-- Comentario General para toda la Operación -->
+                        <div class="info-group mb-4">
+                            <h6 class="text-primary fw-semibold mb-2">
+                                <i class="bi bi-chat-left-text me-1"></i> Comentario General de la Revisión (Opcional)
                             </h6>
                             <textarea 
                                 name="comentario_general" 
                                 class="form-control" 
-                                rows="3" 
+                                rows="2" 
                                 maxlength="500"
-                                placeholder="Comentario general para toda la operación..."></textarea>
-                            <small class="text-muted">Este comentario se aplicará a todos los productos de la operación</small>
+                                placeholder="Escribe un comentario general que aplicará a toda la operación (ej: Inspección visual conforme, pallet precintado)..."></textarea>
                         </div>
 
-                        <div class="form-actions">
+                        <div class="form-actions d-flex justify-content-between align-items-center flex-wrap gap-2">
                             <?php if (can('stock.revision.supervisor', $pdo)): ?>
-                                <a href="../public/dashboard.php" class="btn btn-secondary">
-                                    <i class="bi bi-house-door"></i> Volver al Dashboard
+                                <a href="../public/dashboard.php" class="btn btn-secondary shadow-sm">
+                                    <i class="bi bi-house-door me-1"></i> Dashboard
                                 </a>
                             <?php else: ?>
-                                <a href="pendientes_operario.php" class="btn btn-secondary">
-                                    <i class="bi bi-arrow-left-circle"></i> Volver
+                                <a href="pendientes_operario.php" class="btn btn-secondary shadow-sm">
+                                    <i class="bi bi-arrow-left-circle me-1"></i> Volver a Pendientes
                                 </a>
                             <?php endif; ?>
-                            <button type="submit" class="btn btn-success">
-                                <i class="bi bi-check-circle"></i> Confirmar Revisión Completa
-                            </button>
-                            <?php
-                            // --- LÓGICA CORREGIDA ---
-                            // Mostrar el botón si existe un remito para este grupo de operación,
-                            // independientemente de si tiene un tercero asignado o no.
-                            $mostrar_remito = false;
-                            if ($es_grupo && !empty($grupo)) {
-                                $stmt_remito_check = $pdo->prepare("SELECT id FROM remitos WHERE grupo_operacion = ? LIMIT 1");
-                                $stmt_remito_check->execute([$grupo]);
-                                if ($stmt_remito_check->fetch()) $mostrar_remito = true;
-                            }
-                            if ($mostrar_remito) :
-                            ?>
-                                <a href="../remitos/genera_remito.php?grupo_operacion=<?= urlencode($grupo) ?>" class="btn btn-info" target="_blank">
-                                    <i class="bi bi-printer"></i> Generar Remito
-                                </a>
-                            <?php endif; ?>
+                            
+                            <div class="d-flex gap-2">
+                                <?php
+                                $mostrar_remito = false;
+                                if ($es_grupo && !empty($grupo)) {
+                                    $stmt_remito_check = $pdo->prepare("SELECT id FROM remitos WHERE grupo_operacion = ? LIMIT 1");
+                                    $stmt_remito_check->execute([$grupo]);
+                                    if ($stmt_remito_check->fetch()) $mostrar_remito = true;
+                                }
+                                if ($mostrar_remito) :
+                                ?>
+                                    <a href="../remitos/genera_remito.php?grupo_operacion=<?= urlencode($grupo) ?>" class="btn btn-info text-white shadow-sm" target="_blank">
+                                        <i class="bi bi-printer me-1"></i> Imprimir Remito
+                                    </a>
+                                <?php endif; ?>
+
+                                <button type="submit" class="btn btn-success shadow-sm px-4">
+                                    <i class="bi bi-check-circle me-1"></i> Confirmar Revisión Completa
+                                </button>
+                            </div>
                         </div>
                     </form>
 
                 <?php else: ?>
                     <!-- Movimiento Individual -->
-                    <div class="info-group">
-                        <h5>
-                            <i class="bi bi-box"></i>Información del Producto
-                        </h5>
-                        <div class="info-row">
-                            <span class="info-label">Producto:</span>
-                            <span class="info-value"><strong><?= htmlspecialchars($mov['producto']) ?></strong></span>
-                        </div>
-                        <div class="info-row">
-                            <span class="info-label">Cliente:</span>
-                            <span class="info-value"><?= htmlspecialchars($mov['cliente']) ?></span>
-                        </div>
-                        <div class="info-row">
-                            <span class="info-label">Lugar:</span>
-                            <span class="info-value"><?= htmlspecialchars($mov['lugar_completo'] ?? $mov['lugar']) ?></span>
-                        </div>
-                        <div class="info-row">
-                            <span class="info-label">Lote:</span>
-                            <span class="info-value">
-                                <span class="badge bg-light">
-                                    <?php
-                                    $lote_a_mostrar = $mov['lote_salida'] ?? $mov['lote'];
-                                    echo htmlspecialchars($lote_a_mostrar ?: 'Sin lote');
-                                    ?>
-                                </span>
-                            </span>
-                        </div>
-                        <div class="info-row">
-                            <span class="info-label">Tipo:</span>
-                            <span class="info-value">
-                                <span class="badge badge-<?= $mov['tipo'] ?>">
-                                    <i class="bi bi-<?= $mov['tipo'] == 'entrada' ? 'box-arrow-in-down' : ($mov['tipo'] == 'salida' ? 'box-arrow-up' : 'arrow-repeat') ?>"></i>
-                                    <?= ucfirst($mov['tipo']) ?>
-                                </span>
-                            </span>
-                        </div>
-                        <?php if($mov['fecha_proxima_llegada']): ?>
-                        <div class="info-row">
-                            <span class="info-label">Fecha Próxima Llegada:</span>
-                            <span class="info-value"><?= formatDate($mov['fecha_proxima_llegada']) ?></span>
-                        </div>
-                        <?php endif; ?>
-                        <?php if($mov['fecha_vencimiento']): ?>
-                        <div class="info-row">
-                            <span class="info-label">Fecha Vencimiento:</span>
-                            <span class="info-value"><?= formatDate($mov['fecha_vencimiento']) ?></span>
-                        </div>
-                        <?php endif; ?>
-                        <?php if($mov['numero_documento_cliente']): ?>
-                        <div class="info-row">
-                            <span class="info-label">Documento Cliente:</span>
-                            <span class="info-value">
-                                <span class="documento-cliente"><?= htmlspecialchars($mov['numero_documento_cliente']) ?></span>
-                            </span>
-                        </div>
-                        <?php endif; ?>
-                        <?php if(!empty($mov['grupo_operacion'])): ?>
-                        <div class="info-row">
-                            <span class="info-label">Grupo Operación:</span>
-                            <span class="info-value"><small><code><?= htmlspecialchars($mov['grupo_operacion']) ?></code></small></span>
-                        </div>
-                        <?php endif; ?>
-                    </div>
-
-                    <form method="post" autocomplete="off" id="revisionForm">
-                        <input type="hidden" name="csrf_token" value="<?= generate_csrf_token(); ?>">
-                        <div class="info-group">
-                            <h6>
-                                <i class="bi bi-calculator"></i>Cantidades
-                            </h6>
-                            <div class="info-row">
-                                <span class="info-label">Cantidad registrada:</span>
-                                <span class="info-value"><strong><?= number_format($mov['cantidad'], 3) ?></strong></span>
+                    <div class="row g-4">
+                        <div class="col-lg-5">
+                            <div class="info-group h-100">
+                                <h5 class="text-primary mb-3">
+                                    <i class="bi bi-box me-1"></i> Información del Producto
+                                </h5>
+                                <div class="info-row">
+                                    <span class="info-label">Producto:</span>
+                                    <span class="info-value fw-bold text-dark"><?= htmlspecialchars($mov['producto']) ?></span>
+                                </div>
+                                <div class="info-row">
+                                    <span class="info-label">Cliente:</span>
+                                    <span class="info-value"><?= htmlspecialchars($mov['cliente']) ?></span>
+                                </div>
+                                <div class="info-row">
+                                    <span class="info-label">Ubicación:</span>
+                                    <span class="info-value"><?= htmlspecialchars($mov['lugar_completo'] ?? $mov['lugar']) ?></span>
+                                </div>
+                                <div class="info-row">
+                                    <span class="info-label">Lote:</span>
+                                    <span class="info-value">
+                                        <span class="badge bg-light text-dark border font-monospace">
+                                            <?php
+                                            $lote_a_mostrar = $mov['lote_salida'] ?? $mov['lote'];
+                                            echo htmlspecialchars($lote_a_mostrar ?: 'Sin lote');
+                                            ?>
+                                        </span>
+                                    </span>
+                                </div>
+                                <div class="info-row">
+                                    <span class="info-label">Tipo:</span>
+                                    <span class="info-value">
+                                        <span class="badge badge-<?= $mov['tipo'] ?>">
+                                            <i class="bi bi-<?= $mov['tipo'] == 'entrada' ? 'box-arrow-in-down' : ($mov['tipo'] == 'salida' ? 'box-arrow-up' : 'arrow-repeat') ?>"></i>
+                                            <?= ucfirst($mov['tipo']) ?>
+                                        </span>
+                                    </span>
+                                </div>
+                                <?php if($mov['fecha_proxima_llegada']): ?>
+                                <div class="info-row">
+                                    <span class="info-label">Próxima Llegada:</span>
+                                    <span class="info-value"><?= formatDate($mov['fecha_proxima_llegada']) ?></span>
+                                </div>
+                                <?php endif; ?>
+                                <?php if($mov['numero_documento_cliente']): ?>
+                                <div class="info-row">
+                                    <span class="info-label">Doc. Cliente:</span>
+                                    <span class="info-value">
+                                        <span class="documento-cliente"><?= htmlspecialchars($mov['numero_documento_cliente']) ?></span>
+                                    </span>
+                                </div>
+                                <?php endif; ?>
                             </div>
-                            <div class="info-row">
-                                <span class="info-label">Cantidad revisada <span class="text-danger">*</span>:</span>
-                                <span class="info-value">
-                                    <div class="d-flex align-items-center gap-2">
-                                        <input 
-                                            type="number" 
-                                            name="cantidad_revisada" 
-                                            required 
-                                            step="0.001" 
-                                            min="0" 
-                                            class="form-control cantidad-input"
-                                            value="<?= floatval($cantidad_revisada) ?>">
-                                        <small class="text-muted">(editar si es diferente)</small>
+                        </div>
+
+                        <div class="col-lg-7">
+                            <form method="post" autocomplete="off" id="revisionForm" class="h-100 d-flex flex-column justify-content-between">
+                                <input type="hidden" name="csrf_token" value="<?= generate_csrf_token(); ?>">
+                                
+                                <div class="info-group mb-3">
+                                    <h5 class="text-primary mb-3">
+                                        <i class="bi bi-pencil-square me-1"></i> Datos de la Revisión Física
+                                    </h5>
+                                    
+                                    <div class="row g-3 mb-3">
+                                        <div class="col-sm-6">
+                                            <label class="form-label fw-semibold text-muted small mb-1">Cantidad Registrada</label>
+                                            <div class="p-2 bg-light rounded border text-center fs-5 fw-bold text-dark">
+                                                <?= number_format((float)$mov['cantidad'], 3) ?>
+                                            </div>
+                                        </div>
+                                        <div class="col-sm-6">
+                                            <label class="form-label fw-semibold text-primary small mb-1">Cantidad Revisada Físicamente *</label>
+                                            <input 
+                                                type="number" 
+                                                name="cantidad_revisada" 
+                                                required 
+                                                step="0.001" 
+                                                min="0" 
+                                                class="form-control text-center fw-bold fs-5 border-primary shadow-none"
+                                                data-original="<?= floatval($mov['cantidad']) ?>"
+                                                value="<?= floatval($cantidad_revisada) ?>"
+                                                oninput="updateSingleDiff(this)">
+                                            <div id="singleDiffBadge" class="mt-1 text-center"></div>
+                                        </div>
                                     </div>
-                                </span>
-                            </div>
-                        </div>
 
-                        <div class="info-group">
-                            <h6>
-                                <i class="bi bi-chat-text"></i>Observaciones
-                            </h6>
-                            <textarea 
-                                name="comentario_operario" 
-                                class="form-control" 
-                                rows="3" 
-                                maxlength="255"
-                                placeholder="Observaciones o comentarios sobre la revisión..."><?= htmlspecialchars($comentario_operario) ?></textarea>
-                        </div>
+                                    <div class="mb-3">
+                                        <label class="form-label fw-semibold text-dark small mb-1">
+                                            <i class="bi bi-calendar-check me-1 text-primary"></i>Fecha de Vencimiento del Lote
+                                        </label>
+                                        <div class="input-group">
+                                            <input 
+                                                type="date" 
+                                                name="fecha_vencimiento" 
+                                                class="form-control"
+                                                value="<?= htmlspecialchars($fecha_vencimiento_val) ?>"
+                                                onchange="updateSingleVenc(this)">
+                                            <button type="button" class="btn btn-outline-secondary" onclick="this.previousElementSibling.value=''; updateSingleVenc(this.previousElementSibling);" title="Limpiar fecha">
+                                                <i class="bi bi-x-lg"></i>
+                                            </button>
+                                        </div>
+                                        <div id="singleVencBadge" class="mt-1">
+                                            <?= $fecha_vencimiento_val ? formatDate($fecha_vencimiento_val) : '<small class="text-muted">Sin vencimiento especificado</small>' ?>
+                                        </div>
+                                    </div>
 
-                        <div class="form-actions">
-                            <?php if (can('stock.revision.supervisor', $pdo)): ?>
-                                <a href="../public/dashboard.php" class="btn btn-secondary">
-                                    <i class="bi bi-house-door"></i> Volver al Dashboard
-                                </a>
-                            <?php else: ?>
-                                <a href="pendientes_operario.php" class="btn btn-secondary">
-                                    <i class="bi bi-arrow-left-circle"></i> Volver a Pendientes
-                                </a>
-                            <?php endif; ?>
-                            <button type="submit" class="btn btn-success">
-                                <i class="bi bi-check-circle"></i> Registrar Revisi�n
-                            </button>
-                            <?php
-                            // Botón de remito para movimiento individual si tiene tercero
-                            if (!$es_grupo && !empty($mov['tercero_id']) && !empty($mov['grupo_operacion'])) :
-                            ?>
-                                <a href="../remitos/genera_remito.php?grupo_operacion=<?= urlencode($mov['grupo_operacion']) ?>" class="btn btn-info" target="_blank">
-                                    <i class="bi bi-printer"></i> Generar Remito
-                                </a>
-                            <?php endif; ?>
+                                    <div class="mb-2">
+                                        <label class="form-label fw-semibold text-dark small mb-1">Observaciones del Operario</label>
+                                        <textarea 
+                                            name="comentario_operario" 
+                                            class="form-control" 
+                                            rows="3" 
+                                            maxlength="255"
+                                            placeholder="Observaciones sobre estado del producto, lote o diferencias encontradas..."><?= htmlspecialchars($comentario_operario) ?></textarea>
+                                    </div>
+                                </div>
+
+                                <div class="form-actions d-flex justify-content-between align-items-center gap-2 mt-auto">
+                                    <?php if (can('stock.revision.supervisor', $pdo)): ?>
+                                        <a href="../public/dashboard.php" class="btn btn-secondary">
+                                            <i class="bi bi-house-door me-1"></i> Dashboard
+                                        </a>
+                                    <?php else: ?>
+                                        <a href="pendientes_operario.php" class="btn btn-secondary">
+                                            <i class="bi bi-arrow-left-circle me-1"></i> Volver
+                                        </a>
+                                    <?php endif; ?>
+                                    
+                                    <button type="submit" class="btn btn-success px-4 shadow-sm">
+                                        <i class="bi bi-check-circle me-1"></i> Registrar Revisión
+                                    </button>
+                                </div>
+                            </form>
                         </div>
-                    </form>
+                    </div>
                 <?php endif; ?>
             </div>
         </div>
@@ -647,173 +699,101 @@ $comentario_operario = $mov['comentario_operario'] ?? '';
 
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"></script>
     <script>
-        // Inicialización cuando se carga la página
-        document.addEventListener('DOMContentLoaded', function() {
-            initializeRevisionPage();
-        });
-
-        function initializeRevisionPage() {
-            // Añadir efectos visuales para campos urgentes
-            addUrgencyEffects();
+        // Funciones en tiempo real para diferencias y validaciones
+        function updateRowDiff(input) {
+            const orig = parseFloat(input.dataset.original) || 0;
+            const val = parseFloat(input.value) || 0;
+            const diff = val - orig;
+            const row = input.closest('tr');
+            const badge = row.querySelector('.diff-badge');
             
-            // Auto-focus en el primer campo crítico
-            autoFocusFirstCritical();
-            
-            // Validaci�n en tiempo real de cantidades
-            setupQuantityValidation();
-            
-            // Prevenir envío accidental del formulario
-            setupFormValidation();
-        }
-
-        function addUrgencyEffects() {
-            const celdasUrgentes = document.querySelectorAll('.fecha-urgente');
-            celdasUrgentes.forEach(celda => {
-                celda.style.animation = 'pulseRed 2s infinite';
-            });
-
-            const celdasAdvertencia = document.querySelectorAll('.fecha-advertencia');
-            celdasAdvertencia.forEach(celda => {
-                celda.style.boxShadow = '0 0 8px rgba(255, 193, 7, 0.4)';
-            });
-        }
-
-        function autoFocusFirstCritical() {
-            const urgencyAlert = document.querySelector('.urgency-alert');
-            if (urgencyAlert) {
-                const firstQuantityInput = document.querySelector('input[name="cantidad_revisada"], input[name="cantidad_revisada[]"]');
-                if (firstQuantityInput) {
-                    setTimeout(() => {
-                        firstQuantityInput.focus();
-                        firstQuantityInput.select();
-                    }, 500);
+            if (badge) {
+                badge.className = 'diff-badge badge';
+                if (Math.abs(diff) < 0.0001) {
+                    badge.classList.add('bg-light', 'text-muted', 'border');
+                    badge.textContent = 'Sin cambios';
+                } else if (diff < 0) {
+                    badge.classList.add('bg-warning', 'text-dark');
+                    badge.textContent = diff.toFixed(3);
+                } else {
+                    badge.classList.add('bg-info', 'text-dark');
+                    badge.textContent = '+' + diff.toFixed(3);
                 }
             }
         }
 
-        function setupQuantityValidation() {
-            const cantidadInputs = document.querySelectorAll('input[name="cantidad_revisada"], input[name="cantidad_revisada[]"]');
+        function updateVencStatus(input) {
+            const val = input.value;
+            const container = input.nextElementSibling;
+            if (!val) {
+                container.innerHTML = '<small class="text-muted">Sin vencimiento</small>';
+                return;
+            }
+            const vencDate = new Date(val + 'T00:00:00');
+            const today = new Date();
+            today.setHours(0, 0, 0, 0);
             
-            cantidadInputs.forEach(input => {
-                input.addEventListener('input', function() {
-                    validateQuantityInput(this);
-                });
-                
-                input.addEventListener('blur', function() {
-                    formatQuantityInput(this);
-                });
-            });
-        }
-
-        function validateQuantityInput(input) {
-            const valor = parseFloat(input.value);
+            const diffTime = vencDate - today;
+            const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
             
-            // Remover clases anteriores
-            input.classList.remove('is-invalid', 'is-valid');
-            
-            if (isNaN(valor) || valor < 0) {
-                input.classList.add('is-invalid');
-                showInputError(input, 'La cantidad debe ser un número positivo');
+            const formatted = vencDate.toLocaleDateString('es-AR');
+            if (diffDays < 0) {
+                container.innerHTML = `<span class="text-danger fw-bold">${formatted} <small>(Vencido hace ${Math.abs(diffDays)}d)</small></span>`;
+            } else if (diffDays === 0) {
+                container.innerHTML = `<span class="text-warning fw-bold">${formatted} <small>(VENCE HOY)</small></span>`;
+            } else if (diffDays <= 7) {
+                container.innerHTML = `<span class="text-warning fw-bold">${formatted} <small>(En ${diffDays}d)</small></span>`;
             } else {
-                input.classList.add('is-valid');
-                hideInputError(input);
-                
-                // Auto-corrección visual después de un momento
-                setTimeout(() => {
-                    input.classList.remove('is-valid');
-                }, 2000);
+                container.innerHTML = `<span class="text-success">${formatted}</span>`;
             }
         }
 
-        function formatQuantityInput(input) {
-            const valor = parseFloat(input.value);
-            if (!isNaN(valor) && valor >= 0) {
-                input.value = valor.toFixed(3);
-            }
-        }
-
-        function showInputError(input, message) {
-            let errorDiv = input.parentNode.querySelector('.invalid-feedback');
-            if (!errorDiv) {
-                errorDiv = document.createElement('div');
-                errorDiv.className = 'invalid-feedback';
-                input.parentNode.appendChild(errorDiv);
-            }
-            errorDiv.textContent = message;
-        }
-
-        function hideInputError(input) {
-            const errorDiv = input.parentNode.querySelector('.invalid-feedback');
-            if (errorDiv) {
-                errorDiv.remove();
-            }
-        }
-
-        function setupFormValidation() {
-            const form = document.getElementById('revisionForm');
-            if (form) {
-                form.addEventListener('submit', function(e) {
-                    if (!validateForm()) {
-                        e.preventDefault();
-                        return false;
-                    }
-                    
-                    // Confirmación para operaciones críticas
-                    const urgencyAlert = document.querySelector('.urgency-alert');
-                    if (urgencyAlert) {
-                        if (!confirm('¡ATENCIÓN! Esta operación contiene productos críticos. ¿Está seguro de confirmar la revisión?')) {
-                            e.preventDefault();
-                            return false;
-                        }
-                    }
-                    
-                    // Deshabilitar botón para evitar doble envío
-                    const submitBtn = form.querySelector('button[type="submit"]');
-                    if (submitBtn) {
-                        submitBtn.disabled = true;
-                        submitBtn.innerHTML = '<i class="bi bi-hourglass-split"></i> Procesando...';
-                    }
-                });
-            }
-        }
-
-        function validateForm() {
-            const cantidadInputs = document.querySelectorAll('input[name="cantidad_revisada"], input[name="cantidad_revisada[]"]');
-            let isValid = true;
-            
-            cantidadInputs.forEach(input => {
-                const valor = parseFloat(input.value);
-                if (isNaN(valor) || valor < 0) {
-                    validateQuantityInput(input);
-                    isValid = false;
+        function updateSingleDiff(input) {
+            const orig = parseFloat(input.dataset.original) || 0;
+            const val = parseFloat(input.value) || 0;
+            const diff = val - orig;
+            const container = document.getElementById('singleDiffBadge');
+            if (container) {
+                if (Math.abs(diff) < 0.0001) {
+                    container.innerHTML = '<span class="badge bg-light text-muted border">Sin cambios respecto al registro inicial</span>';
+                } else if (diff < 0) {
+                    container.innerHTML = `<span class="badge bg-warning text-dark">Diferencia: ${diff.toFixed(3)} unidades</span>`;
+                } else {
+                    container.innerHTML = `<span class="badge bg-info text-dark">Diferencia: +${diff.toFixed(3)} unidades</span>`;
                 }
-            });
-            
-            if (!isValid) {
-                alert('Por favor, corrija los errores en las cantidades antes de continuar.');
-                return false;
             }
-            
-            return true;
         }
 
-        // Añadir animación CSS dinámicamente
-        const style = document.createElement('style');
-        style.textContent = `
-            @keyframes pulseRed {
-                0% { box-shadow: 0 0 5px rgba(220, 53, 69, 0.3); }
-                50% { box-shadow: 0 0 15px rgba(220, 53, 69, 0.6); }
-                100% { box-shadow: 0 0 5px rgba(220, 53, 69, 0.3); }
+        function updateSingleVenc(input) {
+            const val = input.value;
+            const container = document.getElementById('singleVencBadge');
+            if (!val) {
+                container.innerHTML = '<small class="text-muted">Sin vencimiento especificado</small>';
+                return;
             }
-            
-            .invalid-feedback {
-                display: block;
-                font-size: 0.75rem;
-                color: #dc3545;
-                margin-top: 0.25rem;
+            const vencDate = new Date(val + 'T00:00:00');
+            const today = new Date();
+            today.setHours(0, 0, 0, 0);
+            const diffTime = vencDate - today;
+            const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
+            const formatted = vencDate.toLocaleDateString('es-AR');
+            if (diffDays < 0) {
+                container.innerHTML = `<span class="text-danger fw-bold">${formatted} <small>(Vencido hace ${Math.abs(diffDays)} días)</small></span>`;
+            } else if (diffDays === 0) {
+                container.innerHTML = `<span class="text-warning fw-bold">${formatted} <small>(VENCE HOY)</small></span>`;
+            } else if (diffDays <= 7) {
+                container.innerHTML = `<span class="text-warning fw-bold">${formatted} <small>(En ${diffDays} días)</small></span>`;
+            } else {
+                container.innerHTML = `<span class="text-success fw-semibold">${formatted}</span>`;
             }
-        `;
-        document.head.appendChild(style);
+        }
+
+        document.addEventListener('DOMContentLoaded', function() {
+            // Inicializar badges de diferencia
+            document.querySelectorAll('input[name="cantidad_revisada[]"]').forEach(updateRowDiff);
+            const singleInput = document.querySelector('input[name="cantidad_revisada"]');
+            if (singleInput) updateSingleDiff(singleInput);
+        });
     </script>
 </body>
 </html>

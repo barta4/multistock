@@ -569,3 +569,40 @@ textarea.form-control {
     outline: 2px solid #667eea;
     outline-offset: 2px;
 }
+
+/* === ESTILOS PARA EDICIÓN DE FECHAS Y DIFFS DE STOCK === */
+.fecha-venc-input, .supervisor-venc-input {
+    font-size: 0.8rem;
+    font-weight: 500;
+    padding: 0.3rem 0.5rem;
+    border-radius: 6px;
+    border: 1px solid #cbd5e1;
+    background-color: #ffffff;
+    transition: border-color 0.2s, box-shadow 0.2s;
+}
+
+.fecha-venc-input:focus, .supervisor-venc-input:focus {
+    border-color: #4f46e5;
+    box-shadow: 0 0 0 2px rgba(79, 70, 229, 0.15);
+}
+
+.diff-badge {
+    transition: all 0.2s ease;
+    display: inline-block;
+    padding: 0.25rem 0.5rem;
+    border-radius: 6px;
+}
+
+.venc-status-container, .venc-status-pill {
+    font-size: 0.72rem;
+    line-height: 1.2;
+}
+
+.table-custom {
+    border-collapse: separate;
+    border-spacing: 0;
+}
+
+.table-custom tr:hover td {
+    background-color: #f8fafc;
+}

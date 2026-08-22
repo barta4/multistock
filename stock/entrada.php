@@ -478,17 +478,20 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['guardar'])) {
         }
 
         function selectClient(input, cliente) {
+            const isDifferentClient = clienteIdInput.value && clienteIdInput.value != cliente.id;
             input.value = cliente.razon_social;
             clienteIdInput.value = cliente.id;
             document.getElementById('clienteSearchDropdown').classList.remove('visible');
-            filterProductsByClient(cliente.id);
+            filterProductsByClient(cliente.id, isDifferentClient);
+            saveDraft();
         }
 
         // --- BÚSQUEDA DE PRODUCTOS (similar a salida.php) ---
-        function filterProductsByClient(clienteId) {
+        function filterProductsByClient(clienteId, clearSelections = false) {
             if (!clienteId) {
                 filteredProducts = [];
                 updateAllProductInputs(false, 'Seleccione cliente primero...');
+                if (clearSelections) clearAllProductSelections();
                 return;
             }
             filteredProducts = productos.filter(p => p.cliente_id == clienteId);
@@ -497,7 +500,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['guardar'])) {
             } else {
                 updateAllProductInputs(true, 'Buscar producto...');
             }
-            clearAllProductSelections();
+            if (clearSelections) {
+                clearAllProductSelections();
+            }
         }
 
         function updateAllProductInputs(enabled, placeholder) {
@@ -578,7 +583,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['guardar'])) {
             hideSearchResults(input);
             // Opcional: enfocar siguiente campo
             const row = input.closest('tr');
-            row.querySelector('input[name="lote[]"]').focus();
+            if (row) {
+                const loteInput = row.querySelector('input[name="lote[]"]');
+                if (loteInput && !loteInput.value) {
+                    loteInput.focus();
+                }
+            }
+            saveDraft();
         }
 
         // --- VALIDACIÓN DE LOTE (NUEVO) ---
@@ -757,36 +768,53 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['guardar'])) {
                     
                     // Si el cliente seleccionado coincide con el del producto nuevo
                     if (clienteIdInput.value == newProd.cliente_id) {
-                        filterProductsByClient(newProd.cliente_id);
-                        // Seleccionar en la primera fila vacía o actual
+                        // Actualizar lista disponible sin borrar lo cargado
+                        filterProductsByClient(newProd.cliente_id, false);
+                        
+                        // Buscar una fila vacía o disponible en la tabla
                         const rows = document.querySelectorAll('#tabla_productos tbody tr');
                         let targetRow = null;
                         for (const r of rows) {
-                            if (!r.querySelector('input[name="producto_id[]"]').value) {
+                            const prodId = r.querySelector('input[name="producto_id[]"]').value;
+                            const cant = r.querySelector('input[name="cantidad[]"]').value;
+                            if (!prodId && (!cant || cant === '0' || cant === '')) {
                                 targetRow = r;
                                 break;
                             }
                         }
-                        if (!targetRow && rows.length > 0) targetRow = rows[rows.length - 1];
+                        // Si todas las filas ya tienen producto o cantidad, agregar una nueva fila automáticamente
+                        if (!targetRow) {
+                            document.getElementById('addRowBtn').click();
+                            const allRows = document.querySelectorAll('#tabla_productos tbody tr');
+                            targetRow = allRows[allRows.length - 1];
+                        }
                         if (targetRow) {
                             selectProduct(targetRow.querySelector('.search-input'), newProd);
                         }
-                    } else {
-                        // Si era para otro cliente, seleccionar ese cliente
+                    } else if (!clienteIdInput.value) {
+                        // Si no había cliente seleccionado, seleccionar el cliente del producto
                         const cl = clientes.find(c => c.id == newProd.cliente_id);
                         if (cl) {
-                            selectClient(clienteSearchInput, cl);
-                            setTimeout(() => {
-                                const firstRow = document.querySelector('#tabla_productos tbody tr');
-                                if (firstRow) selectProduct(firstRow.querySelector('.search-input'), newProd);
-                            }, 100);
+                            clienteSearchInput.value = cl.razon_social;
+                            clienteIdInput.value = cl.id;
+                            filterProductsByClient(cl.id, false);
+                            const firstRow = document.querySelector('#tabla_productos tbody tr');
+                            if (firstRow) {
+                                selectProduct(firstRow.querySelector('.search-input'), newProd);
+                            }
                         }
+                    } else {
+                        // Si era para otro cliente, no cambiar el cliente actual ni borrar filas cargadas
+                        filterProductsByClient(clienteIdInput.value, false);
+                        const cl = clientes.find(c => c.id == newProd.cliente_id);
+                        const clName = cl ? cl.razon_social : 'otro cliente';
+                        showAlert(`Producto <strong>${newProd.descripcion}</strong> creado para <strong>${clName}</strong>.`, 'info');
                     }
 
                     // Cerrar modal y limpiar formulario
                     bootstrap.Modal.getInstance(quickProductModal).hide();
                     quickProductForm.reset();
-                    showAlert(`¡Producto <strong>${newProd.descripcion}</strong> creado y seleccionado con éxito!`, 'success');
+                    showAlert(`¡Producto <strong>${newProd.descripcion}</strong> creado y agregado con éxito!`, 'success');
                     saveDraft();
                 } else {
                     qpAlert.textContent = data.error || 'Ocurrió un error al guardar el producto.';
