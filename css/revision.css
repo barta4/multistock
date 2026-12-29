@@ -606,3 +606,12 @@ textarea.form-control {
 .table-custom tr:hover td {
     background-color: #f8fafc;
 }
+/* Alineacion icono + texto en badges */
+.badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    line-height: 1.2;
+    border-radius: 999px;
+}
+.badge i { font-size: 0.9em; line-height: 1; }

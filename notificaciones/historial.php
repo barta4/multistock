@@ -8,6 +8,11 @@ $usuario_id = $_SESSION['user_id'];
 // Lógica para manejar acciones AJAX (marcar como leído/no leído, eliminar)
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['ajax'])) {
     header('Content-Type: application/json');
+    if (!validate_csrf_token($_POST['csrf_token'] ?? '')) {
+        http_response_code(403);
+        echo json_encode(['success' => false, 'error' => 'Token CSRF inválido.']);
+        exit;
+    }
     $accion = $_POST['accion'] ?? '';
     $id = $_POST['id'] ?? null;
 
@@ -153,6 +158,8 @@ function formatTimeAgo($dateString) {
     </style>
 </head>
 <body>
+<?php require_once __DIR__ . '/../includes/navbar.php'; render_navbar($pdo, ''); ?>
+
     <div class="container">
         <div class="main-card">
             <div class="header-section">
@@ -231,21 +238,18 @@ function formatTimeAgo($dateString) {
                 </div>
                 <?php endif; ?>
             </div>
-            <div class="card-footer text-center">
-                <a href="../public/dashboard.php" class="btn btn-secondary">
-                    <i class="bi bi-arrow-left-circle"></i> Volver al Dashboard
-                </a>
-            </div>
         </div>
     </div>
 
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"></script>
     <script>
+    const HIST_CSRF = <?= json_encode(generate_csrf_token()) ?>;
     function handleAction(id, accion) {
         const formData = new FormData();
         formData.append('ajax', '1');
         formData.append('id', id);
         formData.append('accion', accion);
+        formData.append('csrf_token', HIST_CSRF);
 
         fetch(window.location.href, {
             method: 'POST',
@@ -299,6 +303,7 @@ function formatTimeAgo($dateString) {
         const formData = new FormData();
         formData.append('ajax', '1');
         formData.append('accion', accion);
+        formData.append('csrf_token', HIST_CSRF);
 
         fetch(window.location.href, {
             method: 'POST',

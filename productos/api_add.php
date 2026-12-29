@@ -1,7 +1,9 @@
 <?php
 require_once __DIR__ . '/../includes/auth.php';
 require_once __DIR__ . '/../config/db.php';
+require_once __DIR__ . '/../includes/lotes_helpers.php';
 require_login();
+asegurar_esquema_lotes($pdo);
 
 header('Content-Type: application/json; charset=utf-8');
 
@@ -11,11 +13,23 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
     exit;
 }
 
+// Permiso: crear o editar productos
+if (!(can('productos.crear', $pdo) || can('productos.editar', $pdo))) {
+    echo json_encode(['success' => false, 'error' => 'Sin permiso']);
+    exit;
+}
+
 // Leer datos desde POST o JSON
 $input = $_POST;
 if (empty($input)) {
     $raw = file_get_contents('php://input');
     $input = json_decode($raw, true) ?? [];
+}
+
+// Validar CSRF
+if (!validate_csrf_token($input['csrf_token'] ?? '')) {
+    echo json_encode(['success' => false, 'error' => 'CSRF']);
+    exit;
 }
 
 $descripcion  = trim($input['descripcion'] ?? '');
@@ -29,6 +43,8 @@ $observaciones= trim($input['observaciones'] ?? '');
 $categoria_id = !empty($input['categoria_id']) ? intval($input['categoria_id']) : null;
 $marca_nombre = trim($input['marca_nombre'] ?? '');
 $modelo       = trim($input['modelo'] ?? '');
+$controla_lote        = !empty($input['controla_lote']) ? 1 : 0;
+$controla_vencimiento = !empty($input['controla_vencimiento']) ? 1 : 0;
 
 $error = '';
 
@@ -106,8 +122,8 @@ if (!empty($error)) {
 try {
     $stmt = $pdo->prepare("
         INSERT INTO productos
-        (codigo, descripcion, categoria_id, marca_id, modelo, volumen, peso_kg, unidad, precio, observaciones, cliente_id)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        (codigo, descripcion, categoria_id, marca_id, modelo, volumen, peso_kg, unidad, controla_lote, controla_vencimiento, precio, observaciones, cliente_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ");
     $stmt->execute([
         $codigo,
@@ -118,6 +134,8 @@ try {
         $volumen,
         $peso_kg,
         $unidad,
+        $controla_lote,
+        $controla_vencimiento,
         $precio,
         $observaciones,
         $cliente_id
@@ -134,7 +152,9 @@ try {
             'unidad' => $unidad,
             'cliente_id' => $cliente_id,
             'precio' => $precio,
-            'volumen' => $volumen
+            'volumen' => $volumen,
+            'controla_lote' => $controla_lote,
+            'controla_vencimiento' => $controla_vencimiento
         ]
     ]);
 } catch (Exception $e) {

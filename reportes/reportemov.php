@@ -1,6 +1,9 @@
 <?php
 require_once __DIR__.'/../includes/auth.php';
+require_once __DIR__.'/../includes/paginacion.php';
+require_once __DIR__.'/../includes/movimientos_helpers.php';
 require_permission('reportes.ver', $pdo);
+asegurar_permisos_movimientos($pdo);
 
 // Función para formatear volúmenes de manera inteligente (hasta 4 decimales para valores como 0.0004 m³)
 function formatearVolumen($numero) {
@@ -25,6 +28,37 @@ function formatearPrecio($numero) {
 // Función para formatear cantidades (sin decimales)
 function formatearCantidad($numero) {
     return number_format((float)$numero, 0);
+}
+
+// Impacto canónico de un movimiento sobre el saldo (cantidad con signo)
+function movimiento_impacto($row) {
+    $tipo = $row['tipo'] ?? '';
+    $observaciones = (string)($row['observaciones'] ?? '');
+    $cantidad_efectiva = (float)($row['cantidad_revisada'] ?? $row['cantidad'] ?? 0);
+    switch ($tipo) {
+        case 'entrada':
+            return $cantidad_efectiva;
+        case 'salida':
+            return -$cantidad_efectiva;
+        case 'ajuste':
+            if (strpos($observaciones, '(Ajuste -)') !== false) {
+                return -$cantidad_efectiva;
+            }
+            if (strpos($observaciones, 'Conteo de inventario') !== false && (float)($row['cantidad'] ?? 0) < 0) {
+                return -abs($cantidad_efectiva);
+            }
+            return $cantidad_efectiva;
+        case 'transferencia':
+            if (strpos($observaciones, 'Salida de origen') !== false || strpos($observaciones, 'Traslado Origen') !== false) {
+                return -$cantidad_efectiva;
+            }
+            if (strpos($observaciones, 'Entrada en destino') !== false || strpos($observaciones, 'Traslado Destino') !== false) {
+                return $cantidad_efectiva;
+            }
+            return 0;
+        default:
+            return 0;
+    }
 }
 
 $productos = $pdo->query("SELECT id, descripcion FROM productos ORDER BY descripcion")->fetchAll();
@@ -64,7 +98,7 @@ if (!empty($_GET['tipo'])) {
 // Filtrar movimientos pendientes y rechazados
 $where[] = "(m.estado NOT IN ('pendiente', 'revisado_operario', 'rechazado') OR m.estado IS NULL)";
 
-$sql = "
+$select = "
     SELECT m.*, 
         p.descripcion AS producto,
         c.razon_social AS cliente,
@@ -73,7 +107,11 @@ $sql = "
         s.lote, s.fecha_vencimiento,
         u.username AS usuario,
         p.volumen, 
-        p.precio
+        p.precio,
+        r.numero_remito,
+        r.estado AS remito_estado
+";
+$fromWhere = "
     FROM movimientos_stock m
     LEFT JOIN stock s ON m.stock_id = s.id
     LEFT JOIN productos p ON COALESCE(s.producto_id, m.producto_id) = p.id
@@ -81,90 +119,159 @@ $sql = "
     LEFT JOIN lugares l ON COALESCE(s.lugar_id, m.lugar_id) = l.id
     LEFT JOIN depositos d ON l.deposito_id = d.id
     LEFT JOIN usuarios u ON m.usuario_id = u.id
+    LEFT JOIN remitos r ON m.grupo_operacion = r.grupo_operacion
 ";
 if ($where) {
-    $sql .= " WHERE " . implode(" AND ", $where);
+    $fromWhere .= " WHERE " . implode(" AND ", $where);
 }
-$sql .= " ORDER BY m.fecha DESC LIMIT 200";
+$orderBy = " ORDER BY m.fecha DESC";
 
-$stmt = $pdo->prepare($sql);
-$stmt->execute($params);
-$movs = $stmt->fetchAll();
+$esExportacion = isset($_GET['exportar']);
 
-// Calcular estadísticas para las tarjetas
-$total_movimientos = count($movs);
-$entradas = array_filter($movs, function($m) { return $m['tipo'] === 'entrada'; });
-$salidas = array_filter($movs, function($m) { return $m['tipo'] === 'salida'; });
-$total_entradas = count($entradas);
-$total_salidas = count($salidas);
+if ($esExportacion) {
+    // La exportación lleva TODOS los movimientos del filtro, no solo la página
+    $stmt = $pdo->prepare($select . ' ' . $fromWhere . $orderBy);
+    $stmt->execute($params);
+    $movs = $stmt->fetchAll();
+    $pag = [
+        'datos' => $movs,
+        'total' => count($movs),
+        'pagina' => 1,
+        'paginas' => 1,
+        'por_pagina' => max(1, count($movs)),
+        'offset' => 0,
+    ];
+} else {
+    $pag = paginar_query($pdo, $select, $fromWhere . $orderBy, $params, 50);
+    $movs = $pag['datos'];
+}
 
-// Exportar a Excel (CSV)
+// Estadísticas y totales sobre TODO el filtro (no solo la página visible)
+$signo_sql = "CASE
+    WHEN m.tipo = 'entrada' THEN 1
+    WHEN m.tipo = 'salida' THEN -1
+    WHEN m.tipo = 'ajuste' AND m.observaciones LIKE '%(Ajuste -)%' THEN -1
+    WHEN m.tipo = 'ajuste' AND m.observaciones LIKE '%Conteo de inventario%' AND m.cantidad < 0 THEN -1
+    WHEN m.tipo = 'ajuste' THEN 1
+    WHEN m.tipo = 'transferencia' AND (m.observaciones LIKE '%Salida de origen%' OR m.observaciones LIKE '%Traslado Origen%') THEN -1
+    WHEN m.tipo = 'transferencia' AND (m.observaciones LIKE '%Entrada en destino%' OR m.observaciones LIKE '%Traslado Destino%') THEN 1
+    WHEN m.tipo = 'transferencia' THEN 0
+    ELSE 0
+END";
+$stmtStats = $pdo->prepare("
+    SELECT COUNT(*) AS total,
+           COALESCE(SUM(CASE WHEN m.tipo = 'entrada' THEN 1 ELSE 0 END), 0) AS entradas,
+           COALESCE(SUM(CASE WHEN m.tipo = 'salida' THEN 1 ELSE 0 END), 0) AS salidas,
+           COALESCE(SUM(CASE WHEN m.tipo = 'transferencia' THEN 1 ELSE 0 END), 0) AS transferencias,
+           COALESCE(SUM(COALESCE(m.cantidad_revisada, m.cantidad, 0) * ({$signo_sql}) * COALESCE(p.volumen, 0)), 0) AS total_volumen,
+           COALESCE(SUM(COALESCE(m.cantidad_revisada, m.cantidad, 0) * ({$signo_sql}) * COALESCE(p.precio, 0)), 0) AS total_precio
+    {$fromWhere}
+");
+$stmtStats->execute($params);
+$stats = $stmtStats->fetch(PDO::FETCH_ASSOC) ?: [];
+$total_movimientos = (int) ($stats['total'] ?? 0);
+$total_entradas = (int) ($stats['entradas'] ?? 0);
+$total_salidas = (int) ($stats['salidas'] ?? 0);
+$total_volumen = (float) ($stats['total_volumen'] ?? 0);
+$total_precio = (float) ($stats['total_precio'] ?? 0);
+$hay_transferencias = ((int) ($stats['transferencias'] ?? 0)) > 0;
+
+require_once __DIR__.'/../includes/xlsx_helper.php';
+
+// Exportar a Excel (XLSX)
 if (isset($_GET['exportar']) && $movs) {
-    header('Content-Type: text/csv; charset=utf-8');
-    header('Content-Disposition: attachment; filename=movimientos_stock.csv');
-    $output = fopen('php://output', 'w');
+    $xlsx = new SimpleXlsxBuilder('Movimientos');
+    $xlsx->setColWidths([16, 14, 20, 30, 22, 16, 14, 14, 14, 14, 16, 25, 14, 14, 14, 14]);
+
     // Cabecera
-    fputcsv($output, [
-        'Fecha','Tipo','Producto','Cliente','Depósito','Lugar',
-        'Lote','Vencimiento','Cantidad','Usuario','Observaciones',
-        'Vol. Unit.','Vol. Total','Precio Unit.','Precio Total'
+    $xlsx->addRow([
+        ['val' => 'Fecha', 'style' => 4, 'type' => 's'],
+        ['val' => 'Tipo', 'style' => 4, 'type' => 's'],
+        ['val' => 'Remito', 'style' => 4, 'type' => 's'],
+        ['val' => 'Producto', 'style' => 5, 'type' => 's'],
+        ['val' => 'Cliente', 'style' => 5, 'type' => 's'],
+        ['val' => 'Depósito', 'style' => 4, 'type' => 's'],
+        ['val' => 'Lugar', 'style' => 4, 'type' => 's'],
+        ['val' => 'Lote', 'style' => 4, 'type' => 's'],
+        ['val' => 'Vencimiento', 'style' => 4, 'type' => 's'],
+        ['val' => 'Cantidad', 'style' => 4, 'type' => 's'],
+        ['val' => 'Usuario', 'style' => 4, 'type' => 's'],
+        ['val' => 'Observaciones', 'style' => 5, 'type' => 's'],
+        ['val' => 'Vol. Unit. (m³)', 'style' => 4, 'type' => 's'],
+        ['val' => 'Vol. Total (m³)', 'style' => 4, 'type' => 's'],
+        ['val' => 'Precio Unit. ($)', 'style' => 4, 'type' => 's'],
+        ['val' => 'Precio Total ($)', 'style' => 4, 'type' => 's']
     ]);
+
+    $total_cantidad = 0;
     $total_volumen = 0;
     $total_precio = 0;
+
     foreach ($movs as $m) {
-        $cantidad = isset($m['cantidad']) ? (float)$m['cantidad'] : 0;
+        $cantidad = (float)($m['cantidad_revisada'] ?? $m['cantidad'] ?? 0);
         $volumen = isset($m['volumen']) ? (float)$m['volumen'] : 0;
         $precio = isset($m['precio']) ? (float)$m['precio'] : 0;
-        $volumen_art = $volumen * $cantidad;
-        $precio_art = $precio * $cantidad;
-        
-        // Determinar valores para mostrar en CSV
-        $display_volumen_art = $volumen_art;
-        $display_precio_art = $precio_art;
-        if ($m['tipo'] === 'salida') {
-            $display_volumen_art = -$volumen_art;
-            $display_precio_art = -$precio_art;
+
+        $impacto = movimiento_impacto($m);
+        $volumen_art = $volumen * $impacto;
+        $precio_art = $precio * $impacto;
+
+        $total_cantidad += $cantidad * ($impacto != 0 ? $impacto : 1);
+        $total_volumen += $volumen_art;
+        $total_precio += $precio_art;
+
+        $f_fecha = !empty($m['fecha']) ? date('d/m/Y H:i', strtotime($m['fecha'])) : '';
+        $f_venc = !empty($m['fecha_vencimiento']) ? date('d/m/Y', strtotime($m['fecha_vencimiento'])) : '—';
+
+        $remito_texto = '—';
+        if (!empty($m['numero_remito'])) {
+            $remito_texto = '#' . $m['numero_remito'];
+            if (!empty($m['remito_estado'])) {
+                $remito_texto .= ' (' . ucfirst($m['remito_estado']) . ')';
+            }
         }
-        
-        // Cálculo de totales netos (CORREGIDO)
-        if ($m['tipo'] === 'entrada') {
-            $total_volumen += $volumen_art;
-            $total_precio += $precio_art;
-        } elseif ($m['tipo'] === 'salida') {
-            $total_volumen += $display_volumen_art; // Ya es negativo
-            $total_precio += $display_precio_art;   // Ya es negativo
-        }
-        // Para otros tipos (ajuste, transferencia) se suman normalmente
-        elseif ($m['tipo'] === 'ajuste' || $m['tipo'] === 'transferencia') {
-            $total_volumen += $volumen_art;
-            $total_precio += $precio_art;
-        }
-        
-        fputcsv($output, [
-            $m['fecha'] ?? '',
-            $m['tipo'] ?? '',
-            $m['producto'] ?? '',
-            $m['cliente'] ?? '',
-            $m['deposito'] ?? '',
-            $m['lugar'] ?? '',
-            $m['lote'] ?? '',
-            $m['fecha_vencimiento'] ?? '',
-            formatearCantidad($cantidad),
-            $m['usuario'] ?? '',
-            $m['observaciones'] ?? '',
-            formatearVolumen($volumen),
-            formatearVolumen($display_volumen_art),
-            formatearPrecio($precio),
-            formatearPrecio($display_precio_art)
+
+        $xlsx->addRow([
+            ['val' => $f_fecha, 'style' => 6, 'type' => 's'],
+            ['val' => ucfirst($m['tipo'] ?? ''), 'style' => 6, 'type' => 's'],
+            ['val' => $remito_texto, 'style' => 6, 'type' => 's'],
+            ['val' => $m['producto'] ?? '', 'style' => 7, 'type' => 's'],
+            ['val' => $m['cliente'] ?? '', 'style' => 7, 'type' => 's'],
+            ['val' => $m['deposito'] ?? '', 'style' => 6, 'type' => 's'],
+            ['val' => $m['lugar'] ?? '', 'style' => 6, 'type' => 's'],
+            ['val' => $m['lote'] ?: '—', 'style' => 6, 'type' => 's'],
+            ['val' => $f_venc, 'style' => 6, 'type' => 's'],
+            ['val' => $cantidad, 'style' => 8, 'type' => 'n'],
+            ['val' => $m['usuario'] ?? '', 'style' => 6, 'type' => 's'],
+            ['val' => $m['observaciones'] ?? '', 'style' => 7, 'type' => 's'],
+            ['val' => $volumen, 'style' => 9, 'type' => 'n'],
+            ['val' => $volumen_art, 'style' => 9, 'type' => 'n'],
+            ['val' => $precio, 'style' => 10, 'type' => 'n'],
+            ['val' => $precio_art, 'style' => 10, 'type' => 'n']
         ]);
     }
+
     // Fila totales
-    fputcsv($output, array_merge(
-        array_fill(0, 12, ''),
-        [formatearVolumen($total_volumen), '', formatearPrecio($total_precio)]
-    ));
-    fclose($output);
-    exit;
+    $xlsx->addRow([
+        ['val' => '', 'style' => 11, 'type' => 's'],
+        ['val' => '', 'style' => 11, 'type' => 's'],
+        ['val' => '', 'style' => 11, 'type' => 's'],
+        ['val' => '', 'style' => 11, 'type' => 's'],
+        ['val' => '', 'style' => 11, 'type' => 's'],
+        ['val' => '', 'style' => 11, 'type' => 's'],
+        ['val' => '', 'style' => 11, 'type' => 's'],
+        ['val' => '', 'style' => 11, 'type' => 's'],
+        ['val' => 'TOTALES:', 'style' => 11, 'type' => 's'],
+        ['val' => $total_cantidad, 'style' => 12, 'type' => 'n'],
+        ['val' => '', 'style' => 11, 'type' => 's'],
+        ['val' => '', 'style' => 11, 'type' => 's'],
+        ['val' => '—', 'style' => 15, 'type' => 's'],
+        ['val' => $total_volumen, 'style' => 13, 'type' => 'n'],
+        ['val' => '—', 'style' => 15, 'type' => 's'],
+        ['val' => $total_precio, 'style' => 14, 'type' => 'n']
+    ]);
+
+    $xlsx->download('movimientos_stock_' . date('Ymd_His') . '.xlsx');
 }
 
 // Detectar si es acceso directo o include
@@ -374,23 +481,24 @@ $es_directo = (basename(__FILE__) == basename($_SERVER['SCRIPT_FILENAME']));
             border-top: 3px solid #667eea;
         }
         
-        .badge-entrada {
-            background: linear-gradient(135deg, #11998e 0%, #38ef7d 100%);
-            color: white;
-            padding: 6px 12px;
-            border-radius: 20px;
-            font-size: 0.8rem;
-            font-weight: 600;
-        }
-        
+        .badge-entrada,
         .badge-salida {
-            background: linear-gradient(135deg, #f093fb 0%, #f5576c 100%);
             color: white;
-            padding: 6px 12px;
-            border-radius: 20px;
-            font-size: 0.8rem;
+            padding: 3px 8px;
+            border-radius: 999px;
+            font-size: 0.7rem;
             font-weight: 600;
+            line-height: 1.2;
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+            white-space: nowrap;
+            vertical-align: middle;
         }
+        .badge-entrada { background: linear-gradient(135deg, #11998e 0%, #38ef7d 100%); }
+        .badge-salida  { background: linear-gradient(135deg, #f093fb 0%, #f5576c 100%); }
+        .badge-entrada i,
+        .badge-salida i { font-size: 0.9em; line-height: 1; }
         
         .empty-state {
             text-align: center;
@@ -421,6 +529,8 @@ $es_directo = (basename(__FILE__) == basename($_SERVER['SCRIPT_FILENAME']));
     </style>
 </head>
 <body>
+<?php require_once __DIR__ . '/../includes/navbar.php'; render_navbar($pdo, 'reportes'); ?>
+
 <div class="main-container">
     <!-- Header Section -->
     <div class="header-section">
@@ -517,6 +627,14 @@ $es_directo = (basename(__FILE__) == basename($_SERVER['SCRIPT_FILENAME']));
                     <a href="reportemov.php" class="btn btn-secondary">
                         <i class="bi bi-arrow-clockwise"></i> Limpiar
                     </a>
+                    <div class="ms-auto d-flex align-items-center gap-2">
+                        <label for="porPagina" class="small text-muted mb-0">Por página</label>
+                        <select name="por_pagina" id="porPagina" class="form-select form-select-sm" style="width:auto" onchange="this.form.submit()">
+                            <?php foreach ([25, 50, 100] as $n): ?>
+                                <option value="<?= $n ?>" <?= (int) ($_GET['por_pagina'] ?? 50) === $n ? 'selected' : '' ?>><?= $n ?></option>
+                            <?php endforeach; ?>
+                        </select>
+                    </div>
                 </div>
             </div>
         </form>
@@ -531,6 +649,7 @@ $es_directo = (basename(__FILE__) == basename($_SERVER['SCRIPT_FILENAME']));
                     <tr>
                         <th>Fecha</th>
                         <th>Tipo</th>
+                        <th>Remito</th>
                         <th>Producto</th>
                         <th>Cliente</th>
                         <th>Depósito</th>
@@ -548,36 +667,16 @@ $es_directo = (basename(__FILE__) == basename($_SERVER['SCRIPT_FILENAME']));
                 </thead>
                 <tbody>
                 <?php
-                $total_volumen = 0;
-                $total_precio = 0;
                 foreach ($movs as $m):
-                    $cantidad = isset($m['cantidad_revisada']) ? (float)$m['cantidad_revisada'] : (isset($m['cantidad']) ? (float)$m['cantidad'] : 0);
+                    $cantidad = (float)($m['cantidad_revisada'] ?? $m['cantidad'] ?? 0);
                     $volumen = isset($m['volumen']) ? (float)$m['volumen'] : 0;
                     $precio = isset($m['precio']) ? (float)$m['precio'] : 0;
-                    $volumen_art = $volumen * $cantidad;
-                    $precio_art = $precio * $cantidad;
-                    
-                    // Determinar valores para mostrar (negativos para salidas)
-                    $display_volumen_art = $volumen_art;
-                    $display_precio_art = $precio_art;
-                    if ($m['tipo'] === 'salida') {
-                        $display_volumen_art = -$volumen_art;
-                        $display_precio_art = -$precio_art;
-                    }
-                    
-                    // Cálculo de totales netos usando valores con signo (CORREGIDO)
-                    if ($m['tipo'] === 'entrada') {
-                        $total_volumen += $volumen_art;
-                        $total_precio += $precio_art;
-                    } elseif ($m['tipo'] === 'salida') {
-                        $total_volumen += $display_volumen_art; // Ya es negativo
-                        $total_precio += $display_precio_art;   // Ya es negativo
-                    }
-                    // Para otros tipos (ajuste, transferencia) se suman normalmente
-                    elseif ($m['tipo'] === 'ajuste' || $m['tipo'] === 'transferencia') {
-                        $total_volumen += $volumen_art;
-                        $total_precio += $precio_art;
-                    }
+
+                    // Volumen/precio con signo según la regla canónica de impacto
+                    $impacto = movimiento_impacto($m);
+                    $volumen_art = $volumen * $impacto;
+                    $precio_art = $precio * $impacto;
+
                 ?>
                     <tr>
                         <td><?= htmlspecialchars($m['fecha'] ?? '') ?></td>
@@ -596,6 +695,32 @@ $es_directo = (basename(__FILE__) == basename($_SERVER['SCRIPT_FILENAME']));
                                 </span>
                             <?php endif; ?>
                         </td>
+                        <td>
+                            <?php if (!empty($m['numero_remito'])): ?>
+                                <div class="d-flex flex-column gap-1 align-items-start">
+                                    <a href="../remitos/genera_remito.php?grupo_operacion=<?= urlencode($m['grupo_operacion']) ?>" target="_blank" class="badge bg-dark text-white text-decoration-none">
+                                        <i class="bi bi-file-earmark-pdf"></i> #<?= htmlspecialchars($m['numero_remito']) ?>
+                                    </a>
+                                    <?php if (!empty($m['remito_estado'])): ?>
+                                        <?php
+                                        $r_st = $m['remito_estado'];
+                                        $st_badge = match($r_st) {
+                                            'entregado' => 'bg-success',
+                                            'emitido'   => 'bg-primary',
+                                            'anulado'   => 'bg-danger',
+                                            'borrador'  => 'bg-secondary',
+                                            default     => 'bg-light text-dark'
+                                        };
+                                        ?>
+                                        <span class="badge <?= $st_badge ?>" style="font-size: 0.72rem;">
+                                            <?= ucfirst(htmlspecialchars($r_st)) ?>
+                                        </span>
+                                    <?php endif; ?>
+                                </div>
+                            <?php else: ?>
+                                <span class="text-muted">—</span>
+                            <?php endif; ?>
+                        </td>
                         <td><?= htmlspecialchars($m['producto'] ?? '') ?></td>
                         <td><?= htmlspecialchars($m['cliente'] ?? '') ?></td>
                         <td><?= htmlspecialchars($m['deposito'] ?? '') ?></td>
@@ -606,20 +731,20 @@ $es_directo = (basename(__FILE__) == basename($_SERVER['SCRIPT_FILENAME']));
                         <td><?= htmlspecialchars($m['usuario'] ?? '') ?></td>
                         <td><?= htmlspecialchars($m['observaciones'] ?? '') ?></td>
                         <td><?= formatearVolumen($volumen) ?></td>
-                        <!-- Volumen Total: negativo para salidas -->
-                        <td class="<?= $m['tipo'] === 'salida' ? 'text-danger' : ($m['tipo'] === 'entrada' ? 'text-success' : '') ?>">
-                            <?= formatearVolumen($display_volumen_art) ?>
+                        <!-- Volumen Total: con signo según impacto -->
+                        <td class="<?= $volumen_art < 0 ? 'text-danger' : ($volumen_art > 0 ? 'text-success' : '') ?>">
+                            <?= formatearVolumen($volumen_art) ?>
                         </td>
                         <td><?= formatearPrecio($precio) ?></td>
-                        <!-- Precio Total: negativo para salidas -->
-                        <td class="<?= $m['tipo'] === 'salida' ? 'text-danger' : ($m['tipo'] === 'entrada' ? 'text-success' : '') ?>">
-                            <?= formatearPrecio($display_precio_art) ?>
+                        <!-- Precio Total: con signo según impacto -->
+                        <td class="<?= $precio_art < 0 ? 'text-danger' : ($precio_art > 0 ? 'text-success' : '') ?>">
+                            <?= formatearPrecio($precio_art) ?>
                         </td>
                     </tr>
                 <?php endforeach; ?>
                 <?php if (count($movs) === 0): ?>
                     <tr>
-                        <td colspan="15" class="empty-state">
+                        <td colspan="16" class="empty-state">
                             <i class="bi bi-inbox"></i>
                             <div>No hay movimientos para mostrar</div>
                         </td>
@@ -628,7 +753,7 @@ $es_directo = (basename(__FILE__) == basename($_SERVER['SCRIPT_FILENAME']));
                 <!-- Totals Row -->
                 <?php if (count($movs) > 0): ?>
                 <tr class="totals-row">
-                    <td colspan="12" class="text-end"><strong>TOTALES NETOS (Entradas - Salidas):</strong></td>
+                    <td colspan="13" class="text-end"><strong>TOTALES NETOS:</strong></td>
                     <td><strong class="<?= $total_volumen < 0 ? 'text-danger' : 'text-success' ?>">
                         <?= formatearVolumen($total_volumen) ?>
                     </strong></td>
@@ -637,23 +762,21 @@ $es_directo = (basename(__FILE__) == basename($_SERVER['SCRIPT_FILENAME']));
                         <?= formatearPrecio($total_precio) ?>
                     </strong></td>
                 </tr>
+                <?php if ($hay_transferencias): ?>
+                <tr>
+                    <td colspan="16" class="text-end text-muted"><em>Transferencias (neto 0)</em></td>
+                </tr>
+                <?php endif; ?>
                 <?php endif; ?>
                 </tbody>
             </table>
         </div>
+        <div class="px-3 pb-3">
+            <?php render_paginacion($pag); ?>
+        </div>
     </div>
 
 <?php if ($es_directo): ?>
-    <div class="mt-4">
-        <div class="d-flex justify-content-between">
-            <a href="/stock/list.php" class="btn btn-secondary">
-                <i class="bi bi-arrow-left-circle"></i> Volver al Stock
-            </a>
-            <a href="../public/dashboard.php" class="btn btn-info text-white">
-                <i class="bi bi-house-door"></i> Ir al Dashboard
-            </a>
-        </div>
-    </div>
 </div>
 
 <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"></script>

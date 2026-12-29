@@ -36,8 +36,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     }
 
                     $pdo->commit();
-                    // Invalidar caché de TODOS los usuarios que tienen este rol
-                    invalidate_permission_cache();
+                    // Invalidar caché global de todos los usuarios (incluyendo sesiones activas de otros usuarios)
+                    invalidate_permission_cache(null, $pdo);
                     registrar_auditoria($pdo, 'PERMISOS_ROL_ACTUALIZADOS', "Se actualizaron los permisos del rol ID: {$rol_id}.");
                     $success = "Permisos del rol actualizados correctamente.";
                 } catch (Exception $e) {
@@ -76,7 +76,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     }
 
                     $pdo->commit();
-                    invalidate_permission_cache($usuario_id);
+                    invalidate_permission_cache($usuario_id, $pdo);
                     registrar_auditoria($pdo, 'PERMISOS_USUARIO_ACTUALIZADOS', "Se actualizaron los permisos directos del usuario ID: {$usuario_id}.");
                     $success = "Permisos del usuario actualizados correctamente.";
                 } catch (Exception $e) {
@@ -241,6 +241,8 @@ $modulo_icons = [
     </style>
 </head>
 <body>
+<?php require_once __DIR__ . '/../includes/navbar.php'; render_navbar($pdo, 'config'); ?>
+
 <div class="container py-4">
     <div class="permission-card">
         <!-- Header -->
@@ -332,9 +334,6 @@ $modulo_icons = [
                 <?php endforeach; ?>
 
                 <div class="save-bar">
-                    <a href="../public/dashboard.php" class="btn btn-secondary">
-                        <i class="bi bi-arrow-left-circle"></i> Volver
-                    </a>
                     <button type="submit" class="btn btn-primary px-4">
                         <i class="bi bi-save-fill"></i> Guardar Permisos del Rol
                     </button>
@@ -417,9 +416,6 @@ $modulo_icons = [
                 <?php endforeach; ?>
 
                 <div class="save-bar">
-                    <a href="../public/dashboard.php" class="btn btn-secondary">
-                        <i class="bi bi-arrow-left-circle"></i> Volver
-                    </a>
                     <button type="submit" class="btn btn-primary px-4">
                         <i class="bi bi-save-fill"></i> Guardar Overrides del Usuario
                     </button>

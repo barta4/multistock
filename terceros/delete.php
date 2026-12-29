@@ -1,10 +1,17 @@
 <?php
 require_once __DIR__.'/../includes/auth.php';
 require_login();
+require_admin();
 
 // Verificar que sea una petición POST con AJAX
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['ajax'])) {
     header('Content-Type: application/json');
+    
+    $csrf_token = $_POST['csrf_token'] ?? ($_GET['csrf_token'] ?? '');
+    if (!validate_csrf_token($csrf_token)) {
+        echo json_encode(['ok' => false, 'error' => 'Token CSRF inválido']);
+        exit;
+    }
     
     $id = $_POST['id'] ?? '';
     

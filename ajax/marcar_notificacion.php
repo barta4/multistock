@@ -19,12 +19,17 @@ try {
     require_login();
 
     if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
-        responder_con_error('Método no permitido.', 405);
+        responder_con_error('Método no permitido.', 403);
     }
 
     $input = json_decode(file_get_contents('php://input'), true);
     $notification_id = $input['id'] ?? null; // 'all' o un ID numérico
     $usuario_id = $_SESSION['user_id'];
+
+    // Validar CSRF
+    if (!validate_csrf_token($input['csrf_token'] ?? '')) {
+        responder_con_error('Token CSRF inválido.', 403);
+    }
 
     if (is_null($notification_id)) {
         responder_con_error('ID de notificación no proporcionado.');

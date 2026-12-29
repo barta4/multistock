@@ -1,15 +1,29 @@
 <?php
 require_once __DIR__.'/../includes/auth.php';
+require_once __DIR__.'/../includes/paginacion.php';
+require_once __DIR__.'/../includes/lotes_helpers.php';
 require_login();
+asegurar_esquema_lotes($pdo);
 
 // Obtener terceros con información de cliente
-$stmt = $pdo->query("
-    SELECT t.*, c.razon_social as cliente_nombre 
-    FROM terceros t 
-    LEFT JOIN clientes c ON t.cliente_id = c.id 
-    ORDER BY t.nombre, t.apellido
-");
-$terceros = $stmt->fetchAll();
+$q = trim($_GET['q'] ?? '');
+$where_sql = '';
+$params = [];
+if ($q !== '') {
+    $like = "%{$q}%";
+    $where_sql = "WHERE (t.nombre LIKE ? OR t.apellido LIKE ? OR c.razon_social LIKE ? OR t.direccion LIKE ? OR t.localidad LIKE ?)";
+    $params = [$like, $like, $like, $like, $like];
+}
+$pag = paginar_query(
+    $pdo,
+    "SELECT t.*, c.razon_social as cliente_nombre",
+    "FROM terceros t
+    LEFT JOIN clientes c ON t.cliente_id = c.id
+    {$where_sql}
+    ORDER BY t.nombre, t.apellido",
+    $params,
+    20
+);
 ?>
 <!DOCTYPE html>
 <html>
@@ -386,26 +400,10 @@ $terceros = $stmt->fetchAll();
     </style>
 </head>
 <body>
+<?php require_once __DIR__ . '/../includes/navbar.php'; render_navbar($pdo, 'maestros'); ?>
+
 <!-- Menú principal superior -->
-<nav class="navbar navbar-expand-lg navbar-modern mb-4">
-    <div class="container-fluid">
-        <a class="navbar-brand d-flex align-items-center gap-2" href="/public/dashboard.php">
-            <i class="bi bi-box-seam fs-3"></i>
-            <span>MultiStock Pro</span>
-        </a>
-        <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#menuPrincipal">
-            <span class="navbar-toggler-icon"></span>
-        </button>
-        <div class="collapse navbar-collapse" id="menuPrincipal">
-            <ul class="navbar-nav ms-auto mb-2 mb-lg-0">
-                <li class="nav-item"><a class="nav-link" href="/public/dashboard.php"><i class="bi bi-house-door"></i> Dashboard</a></li>
-                <li class="nav-item"><a class="nav-link" href="/clientes/list.php"><i class="bi bi-people"></i> Clientes</a></li>
-                <li class="nav-item"><a class="nav-link active" href="/terceros/list.php"><i class="bi bi-person-badge"></i> Terceros</a></li>
-                <li class="nav-item"><a class="nav-link" href="/public/logout.php"><i class="bi bi-box-arrow-right"></i> Salir</a></li>
-            </ul>
-        </div>
-    </div>
-</nav>
+
 
 <div class="container-fluid" style="max-width:1600px; padding: 0 2rem;">
     <!-- Header de la página -->
@@ -423,7 +421,7 @@ $terceros = $stmt->fetchAll();
         <div class="mt-3">
             <p class="text-muted mb-0">
                 <i class="bi bi-info-circle me-2"></i>
-                Total de terceros registrados: <strong><?= count($terceros) ?></strong>
+                Total de terceros registrados: <strong><?= $pag['total'] ?></strong>
             </p>
         </div>
     </div>
@@ -435,12 +433,25 @@ $terceros = $stmt->fetchAll();
             Lista de Terceros
         </div>
         
+        <div class="px-3 pt-3">
+            <form method="get" class="d-flex gap-2">
+                <input type="text" name="q" value="<?= htmlspecialchars($_GET['q'] ?? '') ?>" class="form-control" placeholder="Buscar tercero...">
+                <button type="submit" class="btn btn-primary">
+                    <i class="bi bi-search me-1"></i> Buscar
+                </button>
+                <?php if (($_GET['q'] ?? '') !== ''): ?>
+                    <a href="list.php" class="btn btn-outline-secondary">Limpiar</a>
+                <?php endif; ?>
+            </form>
+        </div>
+
         <div class="table-responsive">
             <table class="table modern-table align-middle" id="tablaTerceros">
                 <thead>
                     <tr>
                         <th>ID/Doc</th>
                         <th>Nombre Completo</th>
+                        <th>Dirección / Localidad</th>
                         <th>Email</th>
                         <th>Celular</th>
                         <th>Cliente Asociado</th>
@@ -449,7 +460,7 @@ $terceros = $stmt->fetchAll();
                     </tr>
                 </thead>
                 <tbody>
-                <?php foreach ($terceros as $t): ?>
+                <?php foreach ($pag['datos'] as $t): ?>
                     <tr id="tercero-<?= htmlspecialchars($t['id']) ?>"
                         class="clickable-row">
                         <td>
@@ -463,6 +474,16 @@ $terceros = $stmt->fetchAll();
                                 </div>
                                 <strong><?= htmlspecialchars($t['nombre'] . ' ' . $t['apellido']) ?></strong>
                             </div>
+                        </td>
+                        <td>
+                            <?php if (!empty($t['direccion']) || !empty($t['localidad'])): ?>
+                                <div class="small"><?= htmlspecialchars($t['direccion'] ?? '') ?></div>
+                                <?php if (!empty($t['localidad'])): ?>
+                                    <small class="text-muted"><i class="bi bi-geo-alt me-1"></i><?= htmlspecialchars($t['localidad']) ?></small>
+                                <?php endif; ?>
+                            <?php else: ?>
+                                <span class="text-muted">-</span>
+                            <?php endif; ?>
                         </td>
                         <td>
                             <?php if (!empty($t['email'])): ?>
@@ -517,14 +538,7 @@ $terceros = $stmt->fetchAll();
                 </tbody>
             </table>
         </div>
-    </div>
-
-    <!-- Botón volver -->
-    <div class="mt-4">
-        <a href="../public/dashboard.php" class="btn-back">
-            <i class="bi bi-arrow-left-circle"></i> 
-            Volver al Dashboard
-        </a>
+        <?php render_paginacion($pag); ?>
     </div>
 </div>
 

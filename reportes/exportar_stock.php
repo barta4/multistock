@@ -1,102 +1,202 @@
 <?php
 require_once __DIR__.'/../includes/auth.php';
 require_once __DIR__.'/../config/db.php';
+require_once __DIR__.'/../includes/xlsx_helper.php';
 require_permission('reportes.exportar', $pdo);
 
 $cliente_id = intval($_GET['cliente_id'] ?? 0);
-$fecha       = $_GET['fecha'] ?? date('Y-m-d');
+$fecha       = trim($_GET['fecha'] ?? $_GET['fecha_corte'] ?? date('Y-m-d'));
 
-// Encabezados de descarga CSV
-header('Content-Type: text/csv; charset=utf-8');
-header('Content-Disposition: attachment; filename=stock_cliente_'.$cliente_id.'_'.date('Ymd').'.csv');
+try {
+    if ($cliente_id > 0) {
+        // Obtener datos del cliente para el membrete
+        $stmt_cli = $pdo->prepare("SELECT razon_social, ruc, direccion, telefono, email FROM clientes WHERE id = ?");
+        $stmt_cli->execute([$cliente_id]);
+        $cliente_info = $stmt_cli->fetch(PDO::FETCH_ASSOC);
 
-$output = fopen('php://output', 'w');
+        if (!$cliente_info) {
+            die("Error: Cliente no encontrado.");
+        }
+        $slug_cliente = preg_replace('/[^a-zA-Z0-9_-]/', '_', $cliente_info['razon_social'] ?? 'cliente');
+    } else {
+        $cliente_info = [
+            'razon_social' => 'CONSOLIDADO - TODOS LOS CLIENTES',
+            'ruc' => 'TODOS',
+            'direccion' => '—'
+        ];
+        $slug_cliente = 'todos_los_clientes';
+    }
 
-// BOM para que Excel muestre acentos y eñes correctamente
-fputs($output, "\xEF\xBB\xBF");
+    $where_cli = ($cliente_id > 0) ? "s.cliente_id = ?" : "1=1";
+    $params_cli = ($cliente_id > 0) ? [$cliente_id, $fecha . ' 23:59:59'] : [$fecha . ' 23:59:59'];
 
-// Encabezado de columnas
-fputcsv($output, [
-    'Producto', 'Código', 'Depósito', 'Lugar', 'Lote',
-    'Cantidad', 'Precio Unitario', 'Valor Total', 'Fecha Ingreso', 'Vencimiento'
-]);
+    // Consulta de stock real a la fecha usando movimientos aprobados
+    $sql = "
+    SELECT
+        p.descripcion                       AS producto,
+        p.unidad                            AS unidad,
+        p.codigo                            AS codigo,
+        c.razon_social                      AS cliente,
+        p.volumen                           AS volumen_unitario,
+        p.precio                            AS precio_unitario,
+        d.nombre                            AS deposito,
+        l.codigo                            AS lugar,
+        s.lote,
+        MAX(s.fecha_ingreso)                AS fecha_ingreso,
+        s.fecha_vencimiento,
+        SUM(
+            CASE
+                WHEN m.estado IN ('pendiente', 'revisado_operario', 'rechazado') THEN 0
+                WHEN m.tipo='entrada' THEN COALESCE(m.cantidad_revisada, m.cantidad)
+                WHEN m.tipo='salida' THEN -COALESCE(m.cantidad_revisada, m.cantidad)
+                WHEN m.tipo='ajuste' AND m.observaciones LIKE '%(Ajuste -)%' THEN -COALESCE(m.cantidad_revisada, m.cantidad)
+                WHEN m.tipo='ajuste' AND m.observaciones LIKE '%Conteo de inventario%' AND m.cantidad < 0 THEN -ABS(COALESCE(m.cantidad_revisada, m.cantidad))
+                WHEN m.tipo='ajuste' THEN COALESCE(m.cantidad_revisada, m.cantidad)
+                WHEN m.tipo='transferencia' AND (m.observaciones LIKE '%Salida de origen%' OR m.observaciones LIKE '%Traslado Origen%') THEN -COALESCE(m.cantidad_revisada, m.cantidad)
+                WHEN m.tipo='transferencia' AND (m.observaciones LIKE '%Entrada en destino%' OR m.observaciones LIKE '%Traslado Destino%') THEN COALESCE(m.cantidad_revisada, m.cantidad)
+                ELSE 0 END
+        )                                   AS cantidad
+    FROM movimientos_stock m
+    LEFT JOIN stock     s  ON m.stock_id     = s.id
+    LEFT JOIN clientes  c  ON s.cliente_id   = c.id
+    LEFT JOIN productos p  ON s.producto_id  = p.id
+    LEFT JOIN lugares   l  ON s.lugar_id     = l.id
+    LEFT JOIN depositos d  ON l.deposito_id  = d.id
+    WHERE {$where_cli}
+      AND m.fecha <= ?
+    GROUP BY s.producto_id, s.cliente_id, s.lote, s.fecha_vencimiento, p.descripcion, p.unidad, p.codigo, c.razon_social, p.volumen, p.precio, d.nombre, l.codigo
+    HAVING cantidad > 0
+    ORDER BY c.razon_social, p.descripcion, d.nombre, l.codigo
+    ";
 
-// Calcula el stock real a la fecha usando movimientos aprobados.
-// JOIN a productos directamente desde stock (s.producto_id), que es correcto aquí
-// porque estamos calculando saldos de filas de stock específicas.
-$sql = "
-SELECT
-    p.descripcion                       AS producto,
-    p.codigo                            AS codigo,
-    d.nombre                            AS deposito,
-    l.codigo                            AS lugar,
-    s.lote,
-    SUM(
-        CASE
-            WHEN m.estado IN ('pendiente', 'revisado_operario', 'rechazado') THEN 0
-            WHEN m.tipo = 'entrada'       THEN  COALESCE(m.cantidad_revisada, m.cantidad)
-            WHEN m.tipo = 'salida'        THEN -COALESCE(m.cantidad_revisada, m.cantidad)
-            WHEN m.tipo = 'ajuste' AND m.observaciones LIKE '%(Ajuste -)%' THEN -COALESCE(m.cantidad_revisada, m.cantidad)
-            WHEN m.tipo = 'ajuste'        THEN  COALESCE(m.cantidad_revisada, m.cantidad)
-            WHEN m.tipo = 'transferencia' AND m.observaciones LIKE '%Traslado Origen%' THEN -COALESCE(m.cantidad_revisada, m.cantidad)
-            WHEN m.tipo = 'transferencia' AND m.observaciones LIKE '%Traslado Destino%' THEN COALESCE(m.cantidad_revisada, m.cantidad)
-            ELSE 0
-        END
-    )                                   AS cantidad,
-    p.precio                            AS precio_unitario,
-    MAX(s.fecha_ingreso)                AS fecha_ingreso,
-    s.fecha_vencimiento
-FROM movimientos_stock m
-LEFT JOIN stock     s  ON m.stock_id     = s.id
-LEFT JOIN productos p  ON s.producto_id  = p.id
-LEFT JOIN lugares   l  ON s.lugar_id     = l.id
-LEFT JOIN depositos d  ON l.deposito_id  = d.id
-WHERE s.cliente_id = ?
-  AND m.fecha <= ?
-GROUP BY s.producto_id, s.lote, s.fecha_vencimiento, p.descripcion, p.codigo, p.precio, d.nombre, l.codigo
-HAVING cantidad > 0
-ORDER BY p.descripcion, d.nombre, l.codigo
-";
+    $stmt = $pdo->prepare($sql);
+    $stmt->execute($params_cli);
+    $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
-$stmt = $pdo->prepare($sql);
-$stmt->execute([$cliente_id, $fecha . ' 23:59:59']);
+    $fecha_corte_formateada = date('d/m/Y', strtotime($fecha));
+    $fecha_emision = date('d/m/Y H:i:s');
+    $filename = 'stock_' . $slug_cliente . '_' . str_replace('-', '', $fecha) . '.xlsx';
 
-$total_cantidad = 0;
-$total_valor    = 0;
+    $xlsx = new SimpleXlsxBuilder('Stock');
+    $xlsx->setColWidths([14, 38, 12, 16, 14, 16, 14, 14, 16, 16, 18, 16, 18]);
 
-while ($row = $stmt->fetch(PDO::FETCH_ASSOC)) {
-    $cantidad       = (float)$row['cantidad'];
-    $precio         = (float)$row['precio_unitario'];
-    $valor_total    = $cantidad * $precio;
-
-    $total_cantidad += $cantidad;
-    $total_valor    += $valor_total;
-
-    fputcsv($output, [
-        $row['producto'],
-        $row['codigo'],
-        $row['deposito'],
-        $row['lugar'],
-        $row['lote'],
-        number_format($cantidad,    2, '.', ''),
-        number_format($precio,      2, '.', ''),
-        number_format($valor_total, 2, '.', ''),
-        $row['fecha_ingreso'],
-        $row['fecha_vencimiento'],
+    // Fila 1: Título
+    $xlsx->addRow([
+        ['val' => 'MULTISTOCK WMS - REPORTE DE STOCK A LA FECHA', 'style' => 1, 'type' => 's']
     ]);
+
+    // Fila 2: Vacía
+    $xlsx->addRow([]);
+
+    // Fila 3: Membrete 1
+    $xlsx->addRow([
+        ['val' => 'CLIENTE:', 'style' => 2, 'type' => 's'],
+        ['val' => $cliente_info['razon_social'], 'style' => 3, 'type' => 's'],
+        ['val' => '', 'style' => 0, 'type' => 's'],
+        ['val' => '', 'style' => 0, 'type' => 's'],
+        ['val' => '', 'style' => 0, 'type' => 's'],
+        ['val' => 'FECHA DE CORTE:', 'style' => 2, 'type' => 's'],
+        ['val' => $fecha_corte_formateada, 'style' => 3, 'type' => 's']
+    ]);
+
+    // Fila 4: Membrete 2 (únicamente RUT como identificación)
+    $xlsx->addRow([
+        ['val' => 'RUT:', 'style' => 2, 'type' => 's'],
+        ['val' => $cliente_info['ruc'] ?: '—', 'style' => 3, 'type' => 's'],
+        ['val' => '', 'style' => 0, 'type' => 's'],
+        ['val' => '', 'style' => 0, 'type' => 's'],
+        ['val' => '', 'style' => 0, 'type' => 's'],
+        ['val' => 'EMITIDO EL:', 'style' => 2, 'type' => 's'],
+        ['val' => $fecha_emision, 'style' => 3, 'type' => 's']
+    ]);
+
+    // Fila 5: Membrete 3
+    $xlsx->addRow([
+        ['val' => 'DIRECCIÓN:', 'style' => 2, 'type' => 's'],
+        ['val' => $cliente_info['direccion'] ?: '—', 'style' => 3, 'type' => 's']
+    ]);
+
+    // Fila 6: Vacía
+    $xlsx->addRow([]);
+
+    // Fila 7: Encabezados de tabla (utilizar el concepto SALDO)
+    $xlsx->addRow([
+        ['val' => 'Cód. Producto', 'style' => 4, 'type' => 's'],
+        ['val' => 'Descripción del Producto', 'style' => 5, 'type' => 's'],
+        ['val' => 'Unidad', 'style' => 4, 'type' => 's'],
+        ['val' => 'Depósito', 'style' => 4, 'type' => 's'],
+        ['val' => 'Ubicación', 'style' => 4, 'type' => 's'],
+        ['val' => 'Lote', 'style' => 4, 'type' => 's'],
+        ['val' => 'F. Ingreso', 'style' => 4, 'type' => 's'],
+        ['val' => 'F. Vencimiento', 'style' => 4, 'type' => 's'],
+        ['val' => 'SALDO', 'style' => 4, 'type' => 's'],
+        ['val' => 'Vol. Unit. (m³)', 'style' => 4, 'type' => 's'],
+        ['val' => 'Vol. Total (m³)', 'style' => 4, 'type' => 's'],
+        ['val' => 'Precio Unit. ($)', 'style' => 4, 'type' => 's'],
+        ['val' => 'Valor Total ($)', 'style' => 4, 'type' => 's']
+    ]);
+
+    $total_cantidad = 0;
+    $total_volumen  = 0;
+    $total_valor    = 0;
+
+    if (count($rows) > 0) {
+        foreach ($rows as $r) {
+            $cantidad     = (float)$r['cantidad'];
+            $vol_unit     = (float)($r['volumen_unitario'] ?? 0);
+            $vol_total    = $cantidad * $vol_unit;
+            $precio       = (float)($r['precio_unitario'] ?? 0);
+            $valor_total  = $cantidad * $precio;
+
+            $total_cantidad += $cantidad;
+            $total_volumen  += $vol_total;
+            $total_valor    += $valor_total;
+
+            $f_ingreso = !empty($r['fecha_ingreso']) ? date('d/m/Y', strtotime($r['fecha_ingreso'])) : '—';
+            $f_venc    = !empty($r['fecha_vencimiento']) ? date('d/m/Y', strtotime($r['fecha_vencimiento'])) : '—';
+
+            $xlsx->addRow([
+                ['val' => $r['codigo'] ?? '—', 'style' => 6, 'type' => 's'],
+                ['val' => $r['producto'] ?? '', 'style' => 7, 'type' => 's'],
+                ['val' => $r['unidad'] ?? 'unidades', 'style' => 6, 'type' => 's'],
+                ['val' => $r['deposito'] ?? '', 'style' => 6, 'type' => 's'],
+                ['val' => $r['lugar'] ?? '', 'style' => 6, 'type' => 's'],
+                ['val' => $r['lote'] ?: '—', 'style' => 6, 'type' => 's'],
+                ['val' => $f_ingreso, 'style' => 6, 'type' => 's'],
+                ['val' => $f_venc, 'style' => 6, 'type' => 's'],
+                ['val' => $cantidad, 'style' => 8, 'type' => 'n'],
+                ['val' => $vol_unit, 'style' => 9, 'type' => 'n'],
+                ['val' => $vol_total, 'style' => 9, 'type' => 'n'],
+                ['val' => $precio, 'style' => 10, 'type' => 'n'],
+                ['val' => $valor_total, 'style' => 10, 'type' => 'n']
+            ]);
+        }
+
+        // Fila de Totales
+        $xlsx->addRow([
+            ['val' => '', 'style' => 11, 'type' => 's'],
+            ['val' => '', 'style' => 11, 'type' => 's'],
+            ['val' => '', 'style' => 11, 'type' => 's'],
+            ['val' => '', 'style' => 11, 'type' => 's'],
+            ['val' => '', 'style' => 11, 'type' => 's'],
+            ['val' => '', 'style' => 11, 'type' => 's'],
+            ['val' => '', 'style' => 11, 'type' => 's'],
+            ['val' => 'TOTALES GENERALES:', 'style' => 11, 'type' => 's'],
+            ['val' => $total_cantidad, 'style' => 12, 'type' => 'n'],
+            ['val' => '—', 'style' => 15, 'type' => 's'],
+            ['val' => $total_volumen, 'style' => 13, 'type' => 'n'],
+            ['val' => '—', 'style' => 15, 'type' => 's'],
+            ['val' => $total_valor, 'style' => 14, 'type' => 'n']
+        ]);
+    } else {
+        $xlsx->addRow([
+            ['val' => 'No se registraron existencias de stock para este cliente a la fecha ' . $fecha_corte_formateada . '.', 'style' => 7, 'type' => 's']
+        ]);
+    }
+
+    $xlsx->download($filename);
+
+} catch (Exception $e) {
+    http_response_code(500);
+    die("Error al generar el archivo Excel: " . htmlspecialchars($e->getMessage()));
 }
-
-// Fila vacía separadora
-fputcsv($output, []);
-
-// Fila de totales
-fputcsv($output, [
-    'TOTAL', '', '', '', '',
-    number_format($total_cantidad, 2, '.', ''),
-    '',
-    number_format($total_valor,    2, '.', ''),
-    '', ''
-]);
-
-fclose($output);
-exit;

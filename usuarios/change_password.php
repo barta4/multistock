@@ -20,8 +20,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $password = $_POST['password'] ?? '';
         $password2 = $_POST['password2'] ?? '';
 
-        if (strlen($password) < 6) {
-            $error = "La contraseña debe tener al menos 6 caracteres.";
+        if (strlen($password) < 8) {
+            $error = "La contraseña debe tener al menos 8 caracteres.";
         } elseif ($password !== $password2) {
             $error = "Las contraseñas no coinciden.";
         } else {
@@ -44,6 +44,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     <link rel="stylesheet" href="../css/style.css">
 </head>
 <body>
+<?php require_once __DIR__ . '/../includes/navbar.php'; render_navbar($pdo, 'config'); ?>
+
     <div class="container">
         <div class="main-card">
             <!-- Header -->
@@ -101,7 +103,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                             <div>
                                 <strong style="color: #1d4ed8;">Requisitos de Seguridad:</strong>
                                 <ul style="margin: 0.5rem 0 0 0; color: #1e40af; font-size: 0.9rem;">
-                                    <li>Mínimo 6 caracteres</li>
+                                    <li>Mínimo 8 caracteres</li>
                                     <li>Se recomienda incluir mayúsculas, minúsculas y números</li>
                                     <li>Evitar contraseñas comunes o datos personales</li>
                                 </ul>
@@ -122,7 +124,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                                 class="form-control" 
                                 id="password"
                                 name="password" 
-                                minlength="6"
+                                minlength="8"
                                 placeholder="Ingrese la nueva contraseña"
                                 required 
                                 autofocus
@@ -140,7 +142,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                                 class="form-control" 
                                 id="password2"
                                 name="password2" 
-                                minlength="6"
+                                minlength="8"
                                 placeholder="Confirme la nueva contraseña"
                                 required
                             >
@@ -176,14 +178,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 password1.classList.remove('is-invalid', 'is-valid');
                 password2.classList.remove('is-invalid', 'is-valid');
                 
-                if (val1.length >= 6) {
+                if (val1.length >= 8) {
                     password1.classList.add('is-valid');
                 } else if (val1.length > 0) {
                     password1.classList.add('is-invalid');
                 }
                 
                 if (val2.length > 0) {
-                    if (val1 === val2 && val2.length >= 6) {
+                    if (val1 === val2 && val2.length >= 8) {
                         password2.classList.add('is-valid');
                     } else {
                         password2.classList.add('is-invalid');

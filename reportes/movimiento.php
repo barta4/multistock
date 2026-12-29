@@ -1,7 +1,10 @@
 <?php
 require_once __DIR__ . '/../includes/auth.php';
 require_once __DIR__ . '/../config/db.php';
+require_once __DIR__ . '/../includes/movimientos_helpers.php';
+require_once __DIR__ . '/../includes/lotes_helpers.php';
 require_permission('stock.ajuste.crear', $pdo);
+asegurar_esquema_lotes($pdo);
 
 // Obtener cliente_id desde GET si viene de otra p�gina
 $selected_client_id = isset($_GET['cliente_id']) ? intval($_GET['cliente_id']) : (isset($_POST['cliente_id']) ? intval($_POST['cliente_id']) : 0);
@@ -37,6 +40,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['guardar'])) {
     $tipos_ajuste = $_POST['tipo_ajuste'] ?? [];
     $lotes_nuevos = $_POST['lote_nuevo'] ?? [];
     $fechas_venc_nuevas = $_POST['fecha_vencimiento_nueva'] ?? [];
+    $fechas_fab_nuevas = $_POST['fecha_fabricacion_nueva'] ?? [];
 
     if (empty($productos_ids)) {
         $error = "Debe agregar al menos un producto.";
@@ -51,13 +55,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['guardar'])) {
         try {
             $grupo_operacion = date('Ymd_His') . '_' . $usuario_id . '_' . uniqid();
             $movimientos_registrados = 0;
+            $lotes_en_operacion = [];
 
             for ($i = 0; $i < count($productos_ids); $i++) {
                 $producto_id = intval($productos_ids[$i]);
                 $cantidad = floatval($cantidades[$i] ?? 0);
                 $tipo_ajuste = $tipos_ajuste[$i] ?? '';
-                $lote_nuevo = trim($lotes_nuevos[$i] ?? '');
-                $fecha_venc_nueva = (!empty($fechas_venc_nuevas[$i])) ? $fechas_venc_nuevas[$i] : null;
+                $lote_nuevo = lote_normalizar_codigo($lotes_nuevos[$i] ?? '');
+                $fecha_venc_raw = $fechas_venc_nuevas[$i] ?? null;
+                $fecha_fab_raw = $fechas_fab_nuevas[$i] ?? null;
+                [$fecha_venc_nueva, $fecha_fab_nueva] = lote_validar_fechas($fecha_venc_raw, $fecha_fab_raw);
 
                 if ($producto_id > 0 && $cantidad > 0) {
                     // Validar que el producto pertenece al cliente
@@ -85,21 +92,29 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['guardar'])) {
                         }
 
                         if ($tipo_ajuste === 'positivo') {
-                            // Ajuste positivo: solo registrar en movimientos_stock (el stock se crea al aprobar)
-                            $lote_final = $lote_nuevo ?: 'AJUSTE-' . date('Ymd');
-                            
+                            // Ajuste positivo: validar consistencia contra maestro `lotes` y pendientes
+                            $lote_final = $lote_nuevo !== '' ? $lote_nuevo : 'AJUSTE-' . date('Ymd');
+                            lote_validar_en_batch($lotes_en_operacion, $producto_id, $lote_final, $fecha_venc_nueva, $fecha_fab_nueva);
+                            $ref_lote_aj = lote_validar_consistencia($pdo, $producto_id, $lote_final, $fecha_venc_nueva, $fecha_fab_nueva);
+                            $lote_id_aj = $ref_lote_aj['lote_id'] ?? null;
+                            $hoy_aj = date('Y-m-d');
+
                             $stmt_mov = $pdo->prepare("
                                 INSERT INTO movimientos_stock (
-                                    producto_id, cliente_id, lugar_id, lote, fecha_vencimiento,
-                                    tipo, cantidad, usuario_id, observaciones, estado, fecha_creacion, grupo_operacion
-                                ) VALUES (?, ?, ?, ?, ?, 'ajuste', ?, ?, ?, 'pendiente', NOW(), ?)
+                                    producto_id, cliente_id, lugar_id, lote, lote_id, fecha_ingreso, fecha_vencimiento, fecha_fabricacion,
+                                    fecha, tipo, cantidad, usuario_id, observaciones, estado, fecha_creacion, grupo_operacion
+                                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'ajuste', ?, ?, ?, 'pendiente', NOW(), ?)
                             ");
                             $stmt_mov->execute([
                                 $producto_id, 
                                 $cliente_id, 
                                 $lugar_origen_id, 
-                                $lote_final, 
+                                $lote_final,
+                                $lote_id_aj,
+                                $hoy_aj,
                                 $fecha_venc_nueva,
+                                $fecha_fab_nueva,
+                                fecha_movimiento_sql($hoy_aj),
                                 $cantidad, 
                                 $usuario_id, 
                                 $observaciones_completas . ' (Ajuste +)', 
@@ -107,24 +122,35 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['guardar'])) {
                             ]);
 
                         } else { // negativo
-                            // Ajuste negativo: restar de stock existente usando FEFO
+                            // Ajuste negativo: restar de stock existente usando FEFO.
+                            // Disponible = físico - reservas pendientes (signo real), con lock pesimista.
+                            $signo_rsv_aj = movimientos_signo_sql('m');
                             $stmt_lotes = $pdo->prepare("
-                                SELECT id, cantidad, lote, fecha_ingreso, fecha_vencimiento 
+                                SELECT id, cantidad, lote, fecha_ingreso, fecha_vencimiento,
+                                       cantidad - COALESCE((
+                                           SELECT SUM(COALESCE(m.cantidad_revisada, m.cantidad))
+                                           FROM movimientos_stock m
+                                           WHERE m.stock_id = stock.id AND m.estado IN ('pendiente', 'revisado_operario')
+                                             AND {$signo_rsv_aj} = -1
+                                       ), 0) AS cantidad_disponible
                                 FROM stock
                                 WHERE producto_id = ? AND cliente_id = ? AND lugar_id = ? AND cantidad > 0
-                                ORDER BY 
-                                    CASE WHEN fecha_vencimiento IS NULL THEN 1 ELSE 0 END, 
-                                    fecha_vencimiento ASC, 
+                                ORDER BY
+                                    CASE WHEN fecha_vencimiento IS NULL THEN 1 ELSE 0 END,
+                                    fecha_vencimiento ASC,
                                     fecha_ingreso ASC
+                                FOR UPDATE
                             ");
                             $stmt_lotes->execute([$producto_id, $cliente_id, $lugar_origen_id]);
-                            $lotes_disponibles = $stmt_lotes->fetchAll();
+                            $lotes_disponibles = array_values(array_filter($stmt_lotes->fetchAll(), function ($l) {
+                                return floatval($l['cantidad_disponible']) > 0;
+                            }));
 
                             if (empty($lotes_disponibles)) {
                                 throw new Exception("No hay stock disponible para ajuste negativo del producto en la fila " . ($i + 1) . ".");
                             }
 
-                            $stock_total = array_sum(array_column($lotes_disponibles, 'cantidad'));
+                            $stock_total = array_sum(array_column($lotes_disponibles, 'cantidad_disponible'));
                             if ($stock_total < $cantidad) {
                                 throw new Exception("Stock insuficiente para ajuste negativo del producto en la fila " . ($i + 1) . ". Disponible: {$stock_total}, Solicitado: {$cantidad}");
                             }
@@ -135,7 +161,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['guardar'])) {
                                 if ($cantidad_restante <= 0)
                                     break;
 
-                                $cantidad_a_retirar = min($cantidad_restante, $lote['cantidad']);
+                                $cantidad_a_retirar = min($cantidad_restante, floatval($lote['cantidad_disponible']));
 
                                 // Registrar movimiento (el stock se actualiza al aprobar)
                                 $stmt_mov = $pdo->prepare("INSERT INTO movimientos_stock (stock_id, producto_id, cliente_id, lugar_id, tipo, cantidad, usuario_id, observaciones, estado, fecha_creacion, grupo_operacion) VALUES (?, ?, ?, ?, 'ajuste', ?, ?, ?, 'pendiente', NOW(), ?)");
@@ -148,24 +174,35 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['guardar'])) {
                     } elseif ($tipo_movimiento === 'transferencia') {
                         // PROCESO DE TRANSFERENCIA
 
-                        // Buscar lotes disponibles en origen usando FEFO
+                        // Buscar lotes disponibles en origen usando FEFO.
+                        // Disponible = físico - reservas pendientes (signo real) y con lock pesimista.
+                        $signo_rsv_mov = movimientos_signo_sql('m');
                         $stmt_lotes = $pdo->prepare("
-                            SELECT id, cantidad, lote, fecha_ingreso, fecha_vencimiento 
+                            SELECT id, cantidad, lote, lote_id, fecha_ingreso, fecha_vencimiento, fecha_fabricacion,
+                                   cantidad - COALESCE((
+                                       SELECT SUM(COALESCE(m.cantidad_revisada, m.cantidad))
+                                       FROM movimientos_stock m
+                                       WHERE m.stock_id = stock.id AND m.estado IN ('pendiente', 'revisado_operario')
+                                         AND {$signo_rsv_mov} = -1
+                                   ), 0) AS cantidad_disponible
                             FROM stock
                             WHERE producto_id = ? AND cliente_id = ? AND lugar_id = ? AND cantidad > 0
-                            ORDER BY 
-                                CASE WHEN fecha_vencimiento IS NULL THEN 1 ELSE 0 END, 
-                                fecha_vencimiento ASC, 
+                            ORDER BY
+                                CASE WHEN fecha_vencimiento IS NULL THEN 1 ELSE 0 END,
+                                fecha_vencimiento ASC,
                                 fecha_ingreso ASC
+                            FOR UPDATE
                         ");
                         $stmt_lotes->execute([$producto_id, $cliente_id, $lugar_origen_id]);
-                        $lotes_disponibles = $stmt_lotes->fetchAll();
+                        $lotes_disponibles = array_values(array_filter($stmt_lotes->fetchAll(), function ($l) {
+                            return floatval($l['cantidad_disponible']) > 0;
+                        }));
 
                         if (empty($lotes_disponibles)) {
                             throw new Exception("No hay stock disponible en origen para transferir el producto en la fila " . ($i + 1) . ".");
                         }
 
-                        $stock_total = array_sum(array_column($lotes_disponibles, 'cantidad'));
+                        $stock_total = array_sum(array_column($lotes_disponibles, 'cantidad_disponible'));
                         if ($stock_total < $cantidad) {
                             throw new Exception("Stock insuficiente en origen para transferir el producto en la fila " . ($i + 1) . ". Disponible: {$stock_total}, Solicitado: {$cantidad}");
                         }
@@ -176,28 +213,35 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['guardar'])) {
                             if ($cantidad_restante <= 0)
                                 break;
 
-                            $cantidad_a_transferir = min($cantidad_restante, $lote_origen['cantidad']);
+                            $cantidad_a_transferir = min($cantidad_restante, floatval($lote_origen['cantidad_disponible']));
 
                             // 1. Registrar movimiento de salida en origen (el stock se descuenta al aprobar)
                             $stmt_mov_salida = $pdo->prepare("INSERT INTO movimientos_stock (stock_id, producto_id, cliente_id, lugar_id, tipo, cantidad, usuario_id, observaciones, estado, fecha_creacion, grupo_operacion) VALUES (?, ?, ?, ?, 'transferencia', ?, ?, ?, 'pendiente', NOW(), ?)");
                             $stmt_mov_salida->execute([$lote_origen['id'], $producto_id, $cliente_id, $lugar_origen_id, $cantidad_a_transferir, $usuario_id, $observaciones . ' (Transferencia - Salida de origen)', $grupo_operacion]);
 
-                            // 2. Registrar movimiento de entrada en destino (el stock se crea al aprobar)
-                            $lote_transferencia = $lote_nuevo ?: $lote_origen['lote'];
-                            $fecha_venc_transferencia = $fecha_venc_nueva ?: $lote_origen['fecha_vencimiento'];
-                            
+                            // 2. Registrar movimiento de entrada en destino (hereda vencimiento, fabricación y fecha de ingreso del lote origen)
+                            $lote_transferencia = $lote_nuevo !== '' ? $lote_nuevo : lote_normalizar_codigo($lote_origen['lote'] ?? '');
+                            $fecha_venc_transferencia = $fecha_venc_nueva !== null ? $fecha_venc_nueva : ($lote_origen['fecha_vencimiento'] ?? null);
+                            $fecha_fab_transferencia = $fecha_fab_nueva !== null ? $fecha_fab_nueva : ($lote_origen['fecha_fabricacion'] ?? null);
+                            lote_validar_en_batch($lotes_en_operacion, $producto_id, $lote_transferencia, $fecha_venc_transferencia, $fecha_fab_transferencia);
+                            $ref_lote_tr = lote_validar_consistencia($pdo, $producto_id, $lote_transferencia, $fecha_venc_transferencia, $fecha_fab_transferencia);
+                            $lote_id_tr = $ref_lote_tr['lote_id'] ?? ($lote_origen['lote_id'] ?? null);
+
                             $stmt_mov_entrada = $pdo->prepare("
                                 INSERT INTO movimientos_stock (
-                                    producto_id, cliente_id, lugar_id, lote, fecha_vencimiento,
+                                    producto_id, cliente_id, lugar_id, lote, lote_id, fecha_ingreso, fecha_vencimiento, fecha_fabricacion,
                                     tipo, cantidad, usuario_id, observaciones, estado, fecha_creacion, grupo_operacion
-                                ) VALUES (?, ?, ?, ?, ?, 'transferencia', ?, ?, ?, 'pendiente', NOW(), ?)
+                                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'transferencia', ?, ?, ?, 'pendiente', NOW(), ?)
                             ");
                             $stmt_mov_entrada->execute([
                                 $producto_id, 
                                 $cliente_id, 
                                 $lugar_destino_id, 
-                                $lote_transferencia, 
+                                $lote_transferencia,
+                                $lote_id_tr,
+                                $lote_origen['fecha_ingreso'] ?? date('Y-m-d'),
                                 $fecha_venc_transferencia,
+                                $fecha_fab_transferencia,
                                 $cantidad_a_transferir, 
                                 $usuario_id, 
                                 $observaciones . ' (Transferencia - Entrada en destino)', 
@@ -486,6 +530,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['guardar'])) {
 </head>
 
 <body>
+<?php require_once __DIR__ . '/../includes/navbar.php'; render_navbar($pdo, 'reportes'); ?>
+
     <div class="container">
         <div class="main-card fade-in">
             <div class="card-header-title">
@@ -876,8 +922,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['guardar'])) {
 
         <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"></script>
         <script>
-            // Datos de productos desde PHP
-            const productos = <?= json_encode($productos) ?>;
+            // Datos de clientes desde PHP
             let filteredProducts = [];
             let stockData = {};
 
@@ -888,35 +933,25 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['guardar'])) {
             const tipoMovimientoSelect = document.getElementById('tipoMovimientoSelect');
             const stockForm = document.getElementById('stockForm');
 
-            // Funci�n para filtrar productos por cliente
+            // Funci�n para filtrar productos por cliente (v�a AJAX)
             function filterProductsByClient(clienteId) {
-                console.log('=== FILTRAR PRODUCTOS MOVIMIENTO ===');
-                console.log('Cliente ID:', clienteId);
-                console.log('Total productos:', productos.length);
-
                 if (!clienteId) {
                     filteredProducts = [];
                     updateAllProductInputs(false, 'Seleccione cliente primero...');
-                    console.log('Sin cliente seleccionado');
                     return;
                 }
 
-                filteredProducts = productos.filter(p => p.cliente_id == clienteId);
-                console.log('Productos filtrados:', filteredProducts.length);
-
-                // Mostrar productos filtrados
-                filteredProducts.forEach(p => {
-                    console.log(`- ${p.descripcion} (ID: ${p.id})`);
-                });
-
-                if (filteredProducts.length === 0) {
-                    console.log('Cliente sin productos');
-                    updateAllProductInputs(false, 'Cliente sin productos registrados');
-                    showAlert('Este cliente no tiene productos registrados', 'warning');
-                } else {
-                    console.log('Cliente CON productos, habilitando campos');
-                    updateAllProductInputs(true, 'Buscar producto...');
-                }
+                fetch(`../stock/buscar_productos.php?cliente_id=${encodeURIComponent(clienteId)}&limit=1`)
+                    .then(res => res.json())
+                    .then(rows => {
+                        if (!rows || rows.length === 0) {
+                            updateAllProductInputs(false, 'Cliente sin productos registrados');
+                            showAlert('Este cliente no tiene productos registrados', 'warning');
+                        } else {
+                            updateAllProductInputs(true, 'Buscar producto...');
+                        }
+                    })
+                    .catch(() => updateAllProductInputs(true, 'Buscar producto...'));
 
                 // Limpiar todas las b�squedas activas
                 clearAllProductSelections();
@@ -968,21 +1003,27 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['guardar'])) {
                 });
             }
 
+            // Funci�n para buscar productos v�a AJAX (stock/buscar_productos.php)
+            function buscarProductosServidor(input, termino) {
+                const clienteId = clienteSelect.value;
+                if (!clienteId || input.readOnly) return;
+
+                if (input._searchAbort) input._searchAbort.abort();
+                const controller = new AbortController();
+                input._searchAbort = controller;
+
+                fetch(`../stock/buscar_productos.php?cliente_id=${encodeURIComponent(clienteId)}&q=${encodeURIComponent(termino)}`, { signal: controller.signal })
+                    .then(res => res.json())
+                    .then(rows => showSearchResults(input, rows || []))
+                    .catch(err => {
+                        if (err.name !== 'AbortError') console.error('Error al buscar productos:', err);
+                    });
+            }
+
             // Funci�n para manejar click en campo de producto
             function handleProductClick(input) {
-                console.log('Click en producto. Productos disponibles:', filteredProducts.length);
-
-                if (input.readOnly) {
-                    console.log('Campo bloqueado');
-                    return;
-                }
-
-                if (filteredProducts.length === 0) {
-                    console.log('Sin productos');
-                    return;
-                }
-
-                showSearchResults(input, filteredProducts);
+                if (input.readOnly) return;
+                buscarProductosServidor(input, '');
             }
 
             // Funci�n para manejar focus en campo de producto
@@ -993,7 +1034,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['guardar'])) {
                 }
 
                 if (!input.value || input.value.trim() === '') {
-                    showSearchResults(input, filteredProducts);
+                    buscarProductosServidor(input, '');
                 }
             }
 
@@ -1001,42 +1042,28 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['guardar'])) {
             function searchProduct(input) {
                 if (input.readOnly) return;
 
-                const searchTerm = input.value.toLowerCase().trim();
-                console.log('Buscando:', searchTerm);
-
-                let matches = filteredProducts;
-                if (searchTerm.length >= 2) {
-                    matches = filteredProducts.filter(producto =>
-                        producto.descripcion.toLowerCase().includes(searchTerm)
-                    );
-                }
-
-                showSearchResults(input, matches);
+                clearTimeout(input._searchTimer);
+                input._searchTimer = setTimeout(() => {
+                    if (document.activeElement !== input) return;
+                    buscarProductosServidor(input, input.value.trim());
+                }, 200);
             }
 
             // Funci�n para mostrar resultados de b�squeda
             function showSearchResults(input, matches = []) {
                 const dropdown = input.parentNode.querySelector('.search-dropdown');
 
-                console.log('Mostrando dropdown. Container:', !!dropdown, 'Matches:', matches.length);
-
                 if (!dropdown) {
-                    console.error('No dropdown encontrado');
                     return;
                 }
 
-                // Si no hay matches, usar productos filtrados
-                if (!matches || matches.length === 0) {
-                    matches = filteredProducts;
-                }
-
-                // Limpiar dropdown
                 dropdown.innerHTML = '';
 
                 if (!matches || matches.length === 0) {
                     dropdown.innerHTML = '<div class="dropdown-message">Sin productos</div>';
                 } else {
-                    matches.forEach(producto => {
+                    const limite = 50;
+                    matches.slice(0, limite).forEach(producto => {
                         const item = document.createElement('div');
                         item.className = 'dropdown-item';
                         item.textContent = producto.descripcion;
@@ -1046,11 +1073,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['guardar'])) {
                         };
                         dropdown.appendChild(item);
                     });
+                    if (matches.length > limite) {
+                        const more = document.createElement('div');
+                        more.className = 'dropdown-message';
+                        more.textContent = `... y ${matches.length - limite} más. Escriba para refinar la búsqueda.`;
+                        dropdown.appendChild(more);
+                    }
                 }
 
-                // Mostrar dropdown
                 dropdown.classList.add('visible');
-                console.log('Dropdown mostrado');
             }
 
             // Funci�n para ocultar resultados
@@ -1320,7 +1351,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['guardar'])) {
                     } else if (input.classList.contains('search-input')) {
                         input.value = '';
                         // Aplicar el estado actual del cliente
-                        if (filteredProducts.length === 0) {
+                        if (!clienteSelect.value || input.readOnly) {
                             input.readOnly = true;
                             input.placeholder = clienteSelect.value ? 'Cliente sin productos registrados' : 'Seleccione cliente primero...';
                             input.style.backgroundColor = '#f8f9fa';
@@ -1706,6 +1737,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['guardar'])) {
                     fd.append('fecha_vencimiento', (document.getElementById('edit_fecha_vencimiento')?.value || ''));
                     fd.append('fecha_proxima_llegada', (document.getElementById('edit_fecha_proxima_llegada')?.value || ''));
                     fd.append('numero_documento_cliente', (document.getElementById('edit_numero_documento_cliente')?.value || '').trim());
+                    fd.append('csrf_token', '<?= generate_csrf_token(); ?>');
 
                     const res = await fetch('../api/editar_movimiento.php', { method: 'POST', body: fd, credentials: 'same-origin' });
                     const text = await res.text();

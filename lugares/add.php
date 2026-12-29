@@ -2,6 +2,7 @@
 require_once __DIR__.'/../includes/auth.php';
 require_once __DIR__.'/../config/db.php';
 require_login();
+require_admin();
 
 // Obtener depositos para el combo
 $stmt = $pdo->query("SELECT id, nombre FROM depositos ORDER BY nombre");
@@ -35,7 +36,12 @@ function generarCodigoUnico($pdo, $tabla, $prefijo) {
 }
 
 $error = "";
-if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && !validate_csrf_token($_POST['csrf_token'] ?? '')) {
+    $error = "Error de validación de seguridad (CSRF token inválido). Por favor reintente.";
+}
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && empty($error)) {
+    generate_csrf_token();
     $deposito_id = $_POST['deposito_id'] ? intval($_POST['deposito_id']) : 0;
     $codigo = trim($_POST['codigo']);
     $descripcion = trim($_POST['descripcion']);
@@ -65,6 +71,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     <link rel="stylesheet" href="../css/style.css">
 </head>
 <body>
+<?php require_once __DIR__ . '/../includes/navbar.php'; render_navbar($pdo, 'almacen'); ?>
+
     <div class="container">
         <div class="main-card">
             <!-- Header -->
@@ -87,6 +95,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
                 <div class="form-section">
                     <form method="post" autocomplete="off">
+                        <input type="hidden" name="csrf_token" value="<?= generate_csrf_token(); ?>">
                         <div class="mb-4">
                             <label for="deposito_id" class="form-label fw-bold">
                                 <i class="bi bi-building"></i>

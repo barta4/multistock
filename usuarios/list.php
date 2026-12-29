@@ -1,17 +1,27 @@
 <?php
 require_once __DIR__.'/../includes/auth.php';
+require_once __DIR__.'/../includes/paginacion.php';
 require_permission('usuarios.ver', $pdo);
 
-// Obtener todos los usuarios y su rol
-$stmt = $pdo->query("
-    SELECT u.id, u.username, u.nombre, u.email, r.nombre AS rol, u.activo 
-    FROM usuarios u
-    LEFT JOIN roles r ON u.rol_id = r.id
-");
-$usuarios = $stmt->fetchAll();
-$totalUsuarios = count($usuarios);
-$usuariosActivos = array_filter($usuarios, function($u) { return $u['activo']; });
-$totalActivos = count($usuariosActivos);
+// Totales globales sin paginación
+$totalUsuarios = (int) $pdo->query("SELECT COUNT(*) FROM usuarios")->fetchColumn();
+$totalActivos = (int) $pdo->query("SELECT COUNT(*) FROM usuarios WHERE activo = 1")->fetchColumn();
+
+// Listado paginado con búsqueda opcional
+$q = trim($_GET['q'] ?? '');
+$where_sql = '';
+$params = [];
+if ($q !== '') {
+    $where_sql = "WHERE (u.username LIKE ? OR u.nombre LIKE ? OR u.email LIKE ?)";
+    $params = ["%{$q}%", "%{$q}%", "%{$q}%"];
+}
+$pag = paginar_query(
+    $pdo,
+    "SELECT u.id, u.username, u.nombre, u.email, r.nombre AS rol, u.activo",
+    "usuarios u LEFT JOIN roles r ON u.rol_id = r.id {$where_sql}",
+    $params,
+    15
+);
 ?>
 <!DOCTYPE html>
 <html lang="es">
@@ -25,6 +35,8 @@ $totalActivos = count($usuariosActivos);
     <link rel="stylesheet" href="../css/style.css">
 </head>
 <body>
+<?php require_once __DIR__ . '/../includes/navbar.php'; render_navbar($pdo, 'config'); ?>
+
     <div class="container">
         <div class="main-card">
             <!-- Header -->
@@ -73,6 +85,16 @@ $totalActivos = count($usuariosActivos);
                     <h4>Lista de Usuarios</h4>
                 </div>
 
+                <form method="get" class="d-flex gap-2 mb-3">
+                    <input type="text" name="q" value="<?= htmlspecialchars($_GET['q'] ?? '') ?>" class="form-control" placeholder="Buscar usuario...">
+                    <button type="submit" class="btn btn-primary">
+                        <i class="bi bi-search me-1"></i> Buscar
+                    </button>
+                    <?php if (($_GET['q'] ?? '') !== ''): ?>
+                        <a href="list.php" class="btn btn-outline-secondary">Limpiar</a>
+                    <?php endif; ?>
+                </form>
+
                 <?php if ($totalUsuarios === 0): ?>
                     <div class="alert alert-info">
                         <i class="bi bi-info-circle"></i>
@@ -108,7 +130,7 @@ $totalActivos = count($usuariosActivos);
                                 </tr>
                             </thead>
                             <tbody>
-                            <?php foreach ($usuarios as $u): ?>
+                            <?php foreach ($pag['datos'] as $u): ?>
                                 <tr id="usuario-<?= $u['id'] ?>">
                                     <td class="fw-bold text-primary">#<?= $u['id'] ?></td>
                                     <td>
@@ -166,16 +188,9 @@ $totalActivos = count($usuariosActivos);
                             <?php endforeach; ?>
                             </tbody>
                         </table>
+                        <?php render_paginacion($pag); ?>
                     </div>
                 <?php endif; ?>
-
-                <!-- Back Button -->
-                <div class="d-flex justify-content-center mt-4">
-                    <a href="../public/dashboard.php" class="btn btn-secondary btn-lg">
-                        <i class="bi bi-house"></i>
-                        Volver al Dashboard
-                    </a>
-                </div>
             </div>
         </div>
     </div>
@@ -248,7 +263,7 @@ $totalActivos = count($usuariosActivos);
         fetch('delete.php', {
             method: 'POST',
             headers: {'Content-Type': 'application/x-www-form-urlencoded'},
-            body: 'id=' + encodeURIComponent(id) + '&ajax=1'
+            body: 'id=' + encodeURIComponent(id) + '&ajax=1&csrf_token=' + encodeURIComponent('<?= generate_csrf_token() ?>')
         })
         .then(res => res.json())
         .then(data => {

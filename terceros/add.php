@@ -1,7 +1,10 @@
 <?php
 require_once __DIR__.'/../includes/auth.php';
 require_once __DIR__.'/../config/db.php';
+require_once __DIR__.'/../includes/lotes_helpers.php';
 require_login();
+require_permission('terceros.crear', $pdo);
+asegurar_esquema_lotes($pdo);
 
 // Obtener clientes existentes
 $clientes = $pdo->query("SELECT id, razon_social FROM clientes ORDER BY razon_social")->fetchAll();
@@ -12,15 +15,24 @@ $nombre = isset($_POST['nombre']) ? trim($_POST['nombre']) : '';
 $apellido = isset($_POST['apellido']) ? trim($_POST['apellido']) : '';
 $email = isset($_POST['email']) ? trim($_POST['email']) : '';
 $celular = isset($_POST['celular']) ? trim($_POST['celular']) : '';
+$direccion = isset($_POST['direccion']) ? trim($_POST['direccion']) : '';
+$localidad = isset($_POST['localidad']) ? trim($_POST['localidad']) : '';
 $cliente_id = isset($_POST['cliente_id']) ? ($_POST['cliente_id'] ? intval($_POST['cliente_id']) : null) : null;
 
-if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && !validate_csrf_token($_POST['csrf_token'] ?? '')) {
+    $error = "Error de validación de seguridad (CSRF token inválido). Por favor reintente.";
+}
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && empty($error)) {
+    generate_csrf_token();
     // Actualizar valores desde POST
     $id = trim($_POST['id']);
     $nombre = trim($_POST['nombre']);
     $apellido = trim($_POST['apellido']);
-    $email = trim($_POST['email']);
-    $celular = trim($_POST['celular']);
+    $email = trim($_POST['email'] ?? '');
+    $celular = trim($_POST['celular'] ?? '');
+    $direccion = trim($_POST['direccion'] ?? '');
+    $localidad = trim($_POST['localidad'] ?? '');
     $cliente_id = $_POST['cliente_id'] ? intval($_POST['cliente_id']) : null;
 
     // Validaciones
@@ -46,10 +58,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
     if (empty($error)) {
         $stmt = $pdo->prepare(
-            "INSERT INTO terceros (id, nombre, apellido, email, celular, cliente_id)
-            VALUES (?, ?, ?, ?, ?, ?)"
+            "INSERT INTO terceros (id, nombre, apellido, email, celular, direccion, localidad, cliente_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
         );
-        $stmt->execute([$id, $nombre, $apellido, $email, $celular, $cliente_id]);
+        $stmt->execute([$id, $nombre, $apellido, $email, $celular, $direccion ?: null, $localidad ?: null, $cliente_id]);
         header("Location: list.php?status=added");
         exit;
     }
@@ -160,6 +172,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     </style>
 </head>
 <body>
+<?php require_once __DIR__ . '/../includes/navbar.php'; render_navbar($pdo, 'maestros'); ?>
+
 <div class="container">
     <div class="card">
         <div class="card-header">
@@ -173,6 +187,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 </div>
             <?php endif; ?>
             <form method="post" autocomplete="off">
+                <input type="hidden" name="csrf_token" value="<?= generate_csrf_token(); ?>">
                 <div class="row g-3">
                     <div class="col-md-6">
                         <label class="form-label">
@@ -246,6 +261,28 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                                name="celular"
                                placeholder="Ej: 099123456"
                                value="<?= htmlspecialchars($celular) ?>">
+                    </div>
+                    <div class="col-md-8">
+                        <label class="form-label">
+                            <i class="bi bi-geo-alt me-1"></i>
+                            Dirección de Entrega / Domicilio
+                        </label>
+                        <input type="text"
+                               class="form-control"
+                               name="direccion"
+                               placeholder="Ej: Av. Italia 2540 Apto 101"
+                               value="<?= htmlspecialchars($direccion) ?>">
+                    </div>
+                    <div class="col-md-4">
+                        <label class="form-label">
+                            <i class="bi bi-pin-map me-1"></i>
+                            Localidad / Departamento
+                        </label>
+                        <input type="text"
+                               class="form-control"
+                               name="localidad"
+                               placeholder="Ej: Montevideo"
+                               value="<?= htmlspecialchars($localidad) ?>">
                     </div>
                 </div>
                 <div class="form-actions">

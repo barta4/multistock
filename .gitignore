@@ -1,8 +1,9 @@
 # Entorno y credenciales sensibles
 .env
-.env.local
-.env.*.local
+.env.*
 !.env.example
+deploy/.env.produccion
+stock/.env
 config/db.php.backup
 *.key
 *.pem
@@ -12,6 +13,9 @@ node_modules/
 vendor/
 dist/
 dist-ssr/
+__pycache__/
+*.pyc
+.pytest_cache/
 
 # Archivos de sistema operativo
 .DS_Store
@@ -21,7 +25,7 @@ desktop.ini
 # Logs y depuración
 *.log
 
-# Archivos temporales y respaldos
+# Archivos temporales, cachés y respaldos
 *.tmp
 *.swp
 *~
@@ -29,7 +33,13 @@ desktop.ini
 *.sql.bak
 tmp/
 cache/
+api/cache/
 *.cache
+imports/
+exports/
+testsprite_tests/
 
-# Scripts temporales de prueba
+# Scripts temporales y archivos de hosting
 test_db_conn.php
+cgi-bin/
+stock/salidaold.php

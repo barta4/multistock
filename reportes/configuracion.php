@@ -8,7 +8,11 @@ $error = '';
 
 // Procesar el formulario cuando se envía
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    if (!validate_csrf_token($_POST['csrf_token'] ?? '')) {
+        $error = "Error de validación de seguridad (CSRF). Recargá la página e intentá nuevamente.";
+    } else {
     try {
+        generate_csrf_token();
         $pdo->beginTransaction();
 
         // 1. Manejar la subida del logo si se proporciona un nuevo archivo
@@ -47,21 +51,21 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
         }
 
-        // 2. Actualizar los demás campos de texto
-        foreach ($_POST as $clave => $valor) {
-            // Ignorar campos que no son de configuración
-            if ($clave === 'guardar') continue;
-
+        // 2. Actualizar únicamente campos de configuración de empresa permitidos
+        $claves_permitidas = ['nombre_empresa', 'ruc', 'direccion', 'telefono', 'email', 'sitio_web'];
+        foreach ($claves_permitidas as $clave) {
+            if (!array_key_exists($clave, $_POST)) continue;
             $stmt = $pdo->prepare("UPDATE configuracion SET valor = ? WHERE clave = ?");
-            $stmt->execute([trim($valor), $clave]);
+            $stmt->execute([trim((string)$_POST[$clave]), $clave]);
         }
 
         $pdo->commit();
         $success = "¡Configuración actualizada con éxito!";
 
     } catch (Exception $e) {
-        $pdo->rollBack();
+        if ($pdo->inTransaction()) $pdo->rollBack();
         $error = "Error al actualizar la configuración: " . $e->getMessage();
+    }
     }
 }
 
@@ -85,6 +89,8 @@ try {
     <link rel="stylesheet" href="../css/style.css">
 </head>
 <body>
+<?php require_once __DIR__ . '/../includes/navbar.php'; render_navbar($pdo, 'reportes'); ?>
+
     <div class="container">
         <div class="main-card">
             <div class="header-section">
@@ -101,6 +107,7 @@ try {
                 <?php endif; ?>
 
                 <form method="post" enctype="multipart/form-data" class="form-section">
+                    <input type="hidden" name="csrf_token" value="<?= generate_csrf_token(); ?>">
                     <div class="row g-4">
                         <!-- Campos de texto -->
                         <div class="col-md-6">
@@ -149,9 +156,6 @@ try {
                     </div>
 
                     <div class="d-flex justify-content-end gap-2 mt-5">
-                        <a href="../public/dashboard.php" class="btn btn-secondary">
-                            <i class="bi bi-arrow-left-circle"></i> Volver al Dashboard
-                        </a>
                         <button type="submit" name="guardar" class="btn btn-primary">
                             <i class="bi bi-save-fill"></i> Guardar Cambios
                         </button>

@@ -70,11 +70,53 @@ class RemitoPDF extends FPDF {
         $this->CellUTF8(0, 5, 'Pagina ' . $this->PageNo() . '/{nb}', 0, 1, 'R');
     }
 
-    function CellUTF8($w, $h=0, $txt='', $border=0, $ln=0, $align='', $fill=false, $link='') { $this->Cell($w, $h, iconv('UTF-8', 'ISO-8859-1//IGNORE', $txt), $border, $ln, $align, $fill, $link); }
-    function MultiCellUTF8($w, $h, $txt, $border=0, $align='J', $fill=false) { $this->MultiCell($w, $h, iconv('UTF-8', 'ISO-8859-1//IGNORE', $txt), $border, $align, $fill); }
+    function CellUTF8($w, $h=0, $txt='', $border=0, $ln=0, $align='', $fill=false, $link='') { $this->Cell($w, $h, iconv('UTF-8', 'ISO-8859-1//IGNORE', (string)$txt), $border, $ln, $align, $fill, $link); }
+    function MultiCellUTF8($w, $h, $txt, $border=0, $align='J', $fill=false) { $this->MultiCell($w, $h, iconv('UTF-8', 'ISO-8859-1//IGNORE', (string)$txt), $border, $align, $fill); }
+
+    /**
+     * Celda con ajuste automático de fuente y truncado inteligente.
+     * Evita que el texto desborde o se solape con columnas adyacentes ("se junta el texto").
+     */
+    function CellFitUTF8($w, $h=0, $txt='', $border=0, $ln=0, $align='', $fill=false, $minFontSize=6.0) {
+        $str = iconv('UTF-8', 'ISO-8859-1//IGNORE', (string)$txt);
+        $origFontSize = $this->FontSizePt;
+        $fontSize = $origFontSize;
+
+        $maxW = $w - ($this->cMargin * 2);
+        if ($maxW < 1) $maxW = $w;
+
+        while ($this->GetStringWidth($str) > $maxW && $fontSize > $minFontSize) {
+            $fontSize -= 0.5;
+            $this->SetFontSize($fontSize);
+        }
+
+        if ($this->GetStringWidth($str) > $maxW) {
+            while (strlen($str) > 2 && $this->GetStringWidth($str . '...') > $maxW) {
+                $str = substr($str, 0, -1);
+            }
+            $str = $str . '...';
+        }
+
+        $this->Cell($w, $h, $str, $border, $ln, $align, $fill);
+        $this->SetFontSize($origFontSize);
+    }
+}
+
+if (!function_exists('formatearVolumen')) {
+    function formatearVolumen($numero) {
+        $numero = (float)$numero;
+        if ($numero == 0) return '0';
+        if ($numero == round($numero)) {
+            return number_format($numero, 0);
+        }
+        $formatted = number_format($numero, 4, '.', '');
+        return rtrim(rtrim($formatted, '0'), '.');
+    }
 }
 
 // Resolver grupo_operacion si se pasó id o numero
+require_once __DIR__ . '/../includes/lotes_helpers.php';
+asegurar_esquema_lotes($pdo);
 if (empty($grupo_operacion)) {
     $param_id = intval($_GET['id'] ?? $_GET['remito_id'] ?? 0);
     $param_num = trim($_GET['numero'] ?? $_GET['numero_remito'] ?? '');
@@ -116,8 +158,20 @@ try {
             COALESCE(r.fecha_emision, m.fecha_creacion, NOW()) as fecha_emision,
             r.numero_remito,
             r.condiciones_entrega,
-            t.nombre as tercero_nombre, t.apellido as tercero_apellido,
+            r.estado as remito_estado,
+            r.fecha_entrega,
+            r.receptor_nombre,
+            r.cedula as remito_cedula,
+            r.celular as remito_celular,
+            r.direccion_entrega,
+            r.localidad_entrega,
+            u_ent.nombre as usuario_entrega_nombre,
+            COALESCE(r.numero_guia, m.numero_guia) as numero_guia,
+            COALESCE(r.agencia_id, m.agencia_id) as agencia_id,
+            ag.nombre as agencia_nombre, ag.telefono as agencia_telefono, ag.direccion as agencia_direccion, ag.contacto as agencia_contacto,
+            t.id as tercero_doc, t.nombre as tercero_nombre, t.apellido as tercero_apellido,
             t.email as tercero_email, t.celular as tercero_celular,
+            t.direccion as tercero_direccion, t.localidad as tercero_localidad,
             c.razon_social, c.ruc, c.direccion, c.localidad, c.departamento,
             (SELECT GROUP_CONCAT(DISTINCT CONCAT(d.nombre, ' - ', l.codigo) SEPARATOR ', ') 
              FROM movimientos_stock m_loc 
@@ -135,6 +189,8 @@ try {
         LEFT JOIN clientes c ON m.cliente_id = c.id
         LEFT JOIN terceros t ON m.tercero_id = t.id
         LEFT JOIN remitos r ON m.grupo_operacion = r.grupo_operacion
+        LEFT JOIN usuarios u_ent ON r.usuario_entrega_id = u_ent.id
+        LEFT JOIN agencias ag ON COALESCE(r.agencia_id, m.agencia_id) = ag.id
         WHERE m.grupo_operacion = ?
         LIMIT 1
     ");
@@ -156,14 +212,19 @@ try {
     $stmt_grupo = $pdo->prepare("
             SELECT 
                 p.codigo, p.descripcion, p.unidad,
-                COALESCE(m.cantidad_revisada, m.cantidad) as cantidad_final,
+                p.volumen, p.precio,
+                COALESCE(NULLIF(m.cantidad_revisada, 0), m.cantidad) as cantidad_final,
                 COALESCE(s.lote, m.lote) as lote,
                 COALESCE(s.fecha_vencimiento, m.fecha_vencimiento) as fecha_vencimiento,
                 m.numero_documento_cliente
             FROM movimientos_stock m
-            LEFT JOIN productos p ON m.producto_id = p.id
             LEFT JOIN stock s ON m.stock_id = s.id
-            WHERE m.grupo_operacion = ? AND m.tipo IN ('entrada', 'salida') AND m.estado IN ('pendiente', 'revisado_operario', 'aprobado')
+            LEFT JOIN productos p ON COALESCE(m.producto_id, s.producto_id) = p.id
+            WHERE m.grupo_operacion = ? 
+              AND m.tipo IN ('entrada', 'salida') 
+              AND (m.estado IN ('pendiente', 'revisado_operario', 'aprobado') 
+                   OR (SELECT r2.estado FROM remitos r2 WHERE r2.grupo_operacion = m.grupo_operacion LIMIT 1) = 'anulado'
+                   OR (SELECT COUNT(*) FROM movimientos_stock m_chk WHERE m_chk.grupo_operacion = m.grupo_operacion AND m_chk.estado != 'rechazado') = 0)
             ORDER BY p.descripcion, COALESCE(s.lote, m.lote)
         ");
     
@@ -177,13 +238,125 @@ try {
         log_debug("ADVERTENCIA: No se encontraron productos asociados a este grupo de operación. El remito podría salir vacío.");
     }
 
+    // Modo Preimpreso (Hoja A4 de imprenta Las Marías con membrete y correlativo preimpreso)
+    $formato_impresion = strtolower(trim((string)($_GET['formato'] ?? 'completo')));
+    if (in_array($formato_impresion, ['preimpreso', 'preimpreso_salida', 'preimpreso_recepcion', 'preimpreso_despacho'], true)) {
+        require_once __DIR__ . '/lib/remito_preimpreso_renderer.php';
+
+        $es_entrada_pre = (($datos['tipo_movimiento'] ?? '') === 'entrada');
+        if ($formato_impresion === 'preimpreso_recepcion') {
+            $variante_pre = 'recepcion';
+        } elseif ($formato_impresion === 'preimpreso_despacho') {
+            $variante_pre = 'despacho';
+        } elseif ($formato_impresion === 'preimpreso_salida') {
+            $variante_pre = 'salida';
+        } else {
+            // Automático según operación: Entrada -> Recepción; Salida con agencia -> Despacho; Salida directa/tercero -> Salida
+            if ($es_entrada_pre) {
+                $variante_pre = 'recepcion';
+            } elseif (!empty($datos['agencia_nombre'])) {
+                $variante_pre = 'despacho';
+            } else {
+                $variante_pre = 'salida';
+            }
+        }
+
+        $tercero_full = trim(($datos['tercero_nombre'] ?? '') . ' ' . ($datos['tercero_apellido'] ?? ''));
+        $dest_base = !empty($datos['receptor_nombre'])
+            ? (string)$datos['receptor_nombre']
+            : ($tercero_full !== '' ? $tercero_full : (string)($datos['razon_social'] ?? 'Cliente'));
+        $dest_nombre = $dest_base;
+        if ($variante_pre === 'salida' && !empty($datos['agencia_nombre'])) {
+            $guia_p = !empty($datos['numero_guia']) ? ' | Guia: ' . $datos['numero_guia'] : '';
+            $dest_nombre = $dest_base . ' (Ag: ' . $datos['agencia_nombre'] . $guia_p . ')';
+        }
+
+        $dest_dir = trim((string)(!empty($datos['direccion_entrega'])
+            ? $datos['direccion_entrega']
+            : (!empty($datos['tercero_direccion']) ? $datos['tercero_direccion'] : ($datos['direccion'] ?? ''))));
+        $dest_loc = trim((string)(!empty($datos['localidad_entrega'])
+            ? $datos['localidad_entrega']
+            : (!empty($datos['tercero_localidad']) ? $datos['tercero_localidad'] : trim(($datos['localidad'] ?? '') . (!empty($datos['departamento']) ? ', ' . $datos['departamento'] : '')))));
+        $dest_dir_full = trim($dest_dir . ($dest_loc !== '' ? ($dest_dir !== '' ? ' - ' : '') . $dest_loc : ''));
+
+        $contactos_dest = array_values(array_unique(array_filter([
+            trim((string)($datos['remito_celular'] ?? '')),
+            trim((string)($datos['tercero_celular'] ?? '')),
+            trim((string)($datos['tercero_email'] ?? '')),
+            !empty($datos['agencia_telefono']) ? ('Ag: ' . trim((string)$datos['agencia_telefono'])) : '',
+        ])));
+
+        $cond_pre = trim((string)($datos['condiciones_entrega'] ?? ''));
+        $obs_pre  = trim((string)($datos['observaciones'] ?? ''));
+        if ($cond_pre !== '' && $obs_pre !== '' && mb_strtolower($cond_pre, 'UTF-8') === mb_strtolower($obs_pre, 'UTF-8')) {
+            $obs_pre = '';
+        }
+        $obs_combinada = trim(implode(' | ', array_filter([$cond_pre, $obs_pre])));
+
+        $cli_dir_full = trim((string)($datos['direccion'] ?? ''));
+        $cli_loc_full = trim((string)($datos['localidad'] ?? '') . (!empty($datos['departamento']) ? ', ' . $datos['departamento'] : ''));
+        if ($cli_loc_full !== '') {
+            $cli_dir_full = $cli_dir_full !== '' ? ($cli_dir_full . ' - ' . $cli_loc_full) : $cli_loc_full;
+        }
+
+        $ref_parts = [];
+        if (!empty($datos['numero_remito'])) $ref_parts[] = 'Ref. WMS: ' . $datos['numero_remito'];
+        if (!empty($datos['numero_documento_cliente'])) $ref_parts[] = 'Doc: ' . $datos['numero_documento_cliente'];
+
+        $contacto_ag = trim(implode(' / ', array_filter([
+            trim((string)($datos['agencia_contacto'] ?? '')),
+            trim((string)($datos['agencia_telefono'] ?? '')),
+        ])));
+        $retira_txt = !empty($datos['agencia_nombre'])
+            ? ('Agencia (' . $datos['agencia_nombre'] . ')')
+            : ($tercero_full !== '' ? ('Tercero (' . $tercero_full . ')') : (!empty($datos['receptor_nombre']) ? ('Cliente (' . $datos['receptor_nombre'] . ')') : 'Cliente'));
+        $fecha_desp = !empty($datos['fecha_entrega'])
+            ? date('d/m/Y H:i', strtotime((string)$datos['fecha_entrega']))
+            : (!empty($datos['fecha_emision']) ? date('d/m/Y H:i', strtotime((string)$datos['fecha_emision'])) : date('d/m/Y H:i'));
+
+        $estado_rem_pre = strtolower((string)($datos['remito_estado'] ?? 'borrador'));
+        $filename_pre = 'Remito_Preimpreso_' . ($datos['numero_remito'] ?? 'SIN_NUMERO') . '_' . date('Y-m-d') . '.pdf';
+
+        renderizar_remito_preimpreso([
+            'variante'           => $variante_pre,
+            'fecha'              => date('d/m/Y', strtotime((string)($datos['fecha_emision'] ?? date('Y-m-d')))),
+            'numero_orden'       => trim((string)($datos['numero_documento_cliente'] ?? '')),
+            'cliente_nombre'     => (string)($datos['razon_social'] ?? 'N/A'),
+            'cliente_ruc'        => (string)($datos['ruc'] ?? ''),
+            'cliente_direccion'  => $cli_dir_full,
+            'dest_nombre'        => $dest_nombre,
+            'dest_direccion'     => $dest_dir_full,
+            'dest_contacto'      => implode(' / ', array_slice($contactos_dest, 0, 2)),
+            'items'              => $productos_grupo,
+            'mostrar_col_remito' => false,
+            'observaciones'      => $obs_combinada,
+            'ref_footer'         => implode(' | ', $ref_parts),
+            'es_borrador'        => ($estado_rem_pre === 'borrador'),
+            'es_anulado'         => ($estado_rem_pre === 'anulado'),
+            'despacho'           => [
+                'agencia'             => (string)($datos['agencia_nombre'] ?? ''),
+                'guia'                => (string)($datos['numero_guia'] ?? ''),
+                'contacto_agencia'    => $contacto_ag,
+                'retira'              => $retira_txt,
+                'fecha_hora_despacho' => $fecha_desp,
+                'destino_final'       => $dest_base,
+                'direccion_entrega'   => $dest_dir,
+                'localidad'           => $dest_loc,
+                'telefono_destino'    => trim((string)($datos['remito_celular'] ?: ($datos['tercero_celular'] ?? ''))),
+                'gastos_distribucion' => '',
+                'pallet'              => '',
+            ],
+        ], $config_data, $filename_pre);
+    }
+
     log_debug("Iniciando la creación del PDF...");
     // Crear instancia del PDF
     $pdf = new RemitoPDF('P', 'mm', 'A4'); // Orientación Portrait, mm, A4
     $pdf->config = $config_data; // Pasar la configuración al PDF
+    $pdf->SetMargins(15, 15, 15);
+    $pdf->SetAutoPageBreak(true, 15);
     $pdf->AliasNbPages(); // Habilitar el número total de páginas
     $pdf->AddPage();
-    $pdf->SetMargins(15, 15, 15);
 
     // --- El resto del código para generar el PDF sigue aquí ---
     // El cursor Y se establece automáticamente después de AddPage() y Header()
@@ -193,9 +366,39 @@ try {
     // Información del remito y fecha
     $pdf->SetFont('Arial', 'B', 14);
     $pdf->CellUTF8(100, 8, 'Numero de Remito: ' . ($datos['numero_remito'] ?? '(Pendiente)'), 0, 0, 'L');
-    $pdf->CellUTF8(80, 8, 'Fecha: ' . date('d/m/Y', strtotime($datos['fecha_emision'] ?? time())), 0, 1, 'R');
+    $pdf->CellUTF8(80, 8, 'Fecha: ' . date('d/m/Y', strtotime($datos['fecha_emision'] ?? date('Y-m-d'))), 0, 1, 'R');
     
     $pdf->SetFont('Arial', 'B', 10);
+    $estado_rem = strtolower($datos['remito_estado'] ?? 'borrador');
+    if ($estado_rem === 'anulado') {
+        $pdf->SetTextColor(220, 53, 69);
+        $pdf->CellUTF8(0, 7, '*** DOCUMENTO ANULADO - MERCADERIA NO ENTREGADA / OPERACION CANCELADA ***', 1, 1, 'C');
+        $pdf->Ln(1);
+    } elseif ($estado_rem === 'borrador') {
+        $pdf->SetTextColor(180, 83, 9);
+        $pdf->CellUTF8(0, 7, '*** BORRADOR PROVISORIO - PENDIENTE DE APROBACION POR SUPERVISION ***', 1, 1, 'C');
+        $pdf->Ln(1);
+    } elseif ($estado_rem === 'entregado') {
+        $pdf->SetTextColor(22, 101, 52);
+        $info_ent = '*** MERCADERIA ENTREGADA / CONFORME';
+        if (!empty($datos['fecha_entrega'])) {
+            $info_ent .= ' - ' . date('d/m/Y H:i', strtotime($datos['fecha_entrega']));
+        }
+        if (!empty($datos['usuario_entrega_nombre'])) {
+            $info_ent .= ' (Conf: ' . $datos['usuario_entrega_nombre'] . ')';
+        }
+        if (!empty($datos['receptor_nombre'])) {
+            $info_ent .= ' [Recibio: ' . $datos['receptor_nombre'] . ']';
+        }
+        $info_ent .= ' ***';
+        $pdf->CellUTF8(0, 7, $info_ent, 1, 1, 'C');
+        $pdf->Ln(1);
+    } else {
+        // Emitido
+        $pdf->SetTextColor(30, 64, 175);
+        $pdf->CellUTF8(0, 7, '[ REMITO OFICIAL EMITIDO - DESPACHO Y TRASLADO AUTORIZADO ]', 1, 1, 'C');
+        $pdf->Ln(1);
+    }
     $pdf->SetTextColor(13, 110, 253);
     $pdf->CellUTF8(0, 6, $es_entrada ? '[ REMITO DE RECEPCION / INGRESO DE MERCADERIA ]' : '[ REMITO DE EGRESO / SALIDA DE MERCADERIA ]', 0, 1, 'L');
     $pdf->SetTextColor(0, 0, 0);
@@ -231,123 +434,285 @@ try {
     $pdf->SetXY(110, $y);
 
     // Marco para datos del receptor / transportista
-    $pdf->SetFont('Arial', 'B', 12);
-    $pdf->CellUTF8(0, 8, $es_entrada ? 'DATOS DEL TRANSPORTISTA / TERCERO' : 'DATOS DEL RECEPTOR', 0, 1, 'L');
-    $pdf->SetFont('Arial', '', 10);
+    $pdf->SetFont('Arial', 'B', 11);
+    if (!empty($datos['agencia_nombre'])) {
+        $pdf->CellUTF8(0, 8, 'TRANSPORTE Y DESTINO', 0, 1, 'L');
+    } elseif (!empty($datos['tercero_nombre'])) {
+        $pdf->CellUTF8(0, 8, $es_entrada ? 'DATOS DEL TRANSPORTISTA (TERCERO)' : 'DATOS DEL DESTINATARIO / TERCERO', 0, 1, 'L');
+    } elseif (!empty($datos['receptor_nombre']) || !empty($datos['remito_cedula']) || !empty($datos['direccion_entrega'])) {
+        $pdf->CellUTF8(0, 8, $es_entrada ? 'DATOS DE QUIEN ENTREGA' : 'DATOS DE RETIRO / DESTINO', 0, 1, 'L');
+    } else {
+        $pdf->CellUTF8(0, 8, $es_entrada ? 'DATOS DEL REMITENTE (CLIENTE)' : 'DATOS DEL RECEPTOR (CLIENTE)', 0, 1, 'L');
+    }
+    $pdf->SetFont('Arial', '', 9);
 
-    // Crear marco para receptor
+    // Crear marco para receptor / transporte
     $x2 = 110;
     $y2 = $pdf->GetY();
-    $pdf->Rect($x2, $y2, 80, 35);
+    $pdf->Rect($x2, $y2, 85, 35);
 
-    $pdf->SetXY($x2, $y2);
-    // --- LÓGICA MEJORADA: Si no hay tercero, usar datos del cliente como receptor ---
-    if (!empty($datos['tercero_nombre'])) {
-        $pdf->CellUTF8(80, 6, 'Nombre: ' . ($datos['tercero_nombre'] ?? '') . ' ' . ($datos['tercero_apellido'] ?? ''), 0, 1, 'L');
-    } else {
-        $pdf->CellUTF8(80, 6, 'Razon Social: ' . ($datos['razon_social'] ?? 'N/A'), 0, 1, 'L');
-        $pdf->SetX($x2);
-        $pdf->CellUTF8(80, 6, 'RUC: ' . ($datos['ruc'] ?? 'N/A'), 0, 1, 'L');
-    }
+    $tercero_full = trim(($datos['tercero_nombre'] ?? '') . ' ' . ($datos['tercero_apellido'] ?? ''));
+    $dest_nombre = !empty($datos['receptor_nombre'])
+        ? $datos['receptor_nombre']
+        : ($tercero_full !== '' ? $tercero_full : ($datos['razon_social'] ?? 'Cliente'));
+    $dest_dir = !empty($datos['direccion_entrega'])
+        ? $datos['direccion_entrega']
+        : (!empty($datos['tercero_direccion']) ? $datos['tercero_direccion'] : ($datos['direccion'] ?? ''));
+    $dest_loc = !empty($datos['localidad_entrega'])
+        ? $datos['localidad_entrega']
+        : (!empty($datos['tercero_localidad']) ? $datos['tercero_localidad'] : trim(($datos['localidad'] ?? '') . ($datos['departamento'] ? ', ' . $datos['departamento'] : '')));
+    $dest_tel = !empty($datos['remito_celular'])
+        ? $datos['remito_celular']
+        : (!empty($datos['tercero_celular']) ? $datos['tercero_celular'] : '');
 
-    $pdf->SetX($x2);
-    if ($datos['tercero_email']) {
-        $pdf->CellUTF8(80, 6, 'Email: ' . $datos['tercero_email'], 0, 1, 'L');
-        $pdf->SetX($x2);
+    $pdf->SetXY($x2 + 2, $y2 + 2);
+    if (!empty($datos['agencia_nombre'])) {
+        // Formato cuando se despacha por Agencia (combina agencia + destinatario/dirección real)
+        $pdf->SetFont('Arial', 'B', 8.5);
+        $guia_txt = !empty($datos['numero_guia']) ? ' | Guia: ' . $datos['numero_guia'] : '';
+        $pdf->CellFitUTF8(81, 5, 'Agencia: ' . $datos['agencia_nombre'] . $guia_txt, 0, 1, 'L');
+        $pdf->SetFont('Arial', '', 8.5);
+        $pdf->SetX($x2 + 2);
+        $ci_dest = !empty($datos['remito_cedula']) ? ' (CI: ' . $datos['remito_cedula'] . ')' : (!empty($datos['tercero_doc']) && empty($datos['receptor_nombre']) ? ' (Doc: ' . $datos['tercero_doc'] . ')' : '');
+        $pdf->CellFitUTF8(81, 5, 'Destinatario: ' . $dest_nombre . $ci_dest, 0, 1, 'L');
+        $pdf->SetX($x2 + 2);
+        $pdf->CellFitUTF8(81, 5, 'Direccion: ' . ($dest_dir ?: 'Sin especificar'), 0, 1, 'L');
+        $pdf->SetX($x2 + 2);
+        $pdf->CellFitUTF8(81, 5, 'Localidad: ' . ($dest_loc ?: 'Sin especificar'), 0, 1, 'L');
+        $pdf->SetX($x2 + 2);
+        $tel_linea = $dest_tel !== '' ? 'Tel. Destino: ' . $dest_tel : ('Tel. Agencia: ' . (!empty($datos['agencia_telefono']) ? $datos['agencia_telefono'] : 'N/A'));
+        $pdf->CellFitUTF8(81, 5, $tel_linea, 0, 1, 'L');
+    } elseif (!empty($datos['tercero_nombre'])) {
+        // Formato cuando hay tercero asociado
+        $pdf->SetFont('Arial', 'B', 8.5);
+        $doc_t = !empty($datos['tercero_doc']) ? ' (Doc: ' . $datos['tercero_doc'] . ')' : '';
+        $pdf->CellFitUTF8(81, 5, 'Tercero: ' . $tercero_full . $doc_t, 0, 1, 'L');
+        $pdf->SetFont('Arial', '', 8.5);
+        $pdf->SetX($x2 + 2);
+        $pdf->CellFitUTF8(81, 5, 'Tel: ' . ($dest_tel ?: 'N/A') . ($datos['tercero_email'] ? ' | ' . $datos['tercero_email'] : ''), 0, 1, 'L');
+        if (!empty($datos['direccion_entrega']) || !empty($datos['tercero_direccion'])) {
+            $pdf->SetX($x2 + 2);
+            $dir_t = (!empty($datos['direccion_entrega']) ? $datos['direccion_entrega'] : $datos['tercero_direccion']);
+            $loc_t = (!empty($datos['localidad_entrega']) ? $datos['localidad_entrega'] : ($datos['tercero_localidad'] ?? ''));
+            $pdf->CellFitUTF8(81, 5, 'Entrega: ' . $dir_t . ($loc_t ? ', ' . $loc_t : ''), 0, 1, 'L');
+        }
+        $pdf->SetX($x2 + 2);
+        $pdf->CellFitUTF8(81, 5, 'Cliente asoc.: ' . ($datos['razon_social'] ?? 'N/A'), 0, 1, 'L');
+    } elseif (!empty($datos['receptor_nombre']) || !empty($datos['remito_cedula']) || !empty($datos['direccion_entrega'])) {
+        // Retiro por persona o entrega directa con datos específicos
+        $pdf->SetFont('Arial', 'B', 8.5);
+        $pdf->CellFitUTF8(81, 5, ($es_entrada ? 'Entrega: ' : 'Retira/Recibe: ') . ($datos['receptor_nombre'] ?: ($datos['razon_social'] ?? 'N/A')), 0, 1, 'L');
+        $pdf->SetFont('Arial', '', 8.5);
+        if (!empty($datos['remito_cedula']) || !empty($datos['remito_celular'])) {
+            $pdf->SetX($x2 + 2);
+            $partes_id = [];
+            if (!empty($datos['remito_cedula'])) $partes_id[] = 'C.I.: ' . $datos['remito_cedula'];
+            if (!empty($datos['remito_celular'])) $partes_id[] = 'Tel: ' . $datos['remito_celular'];
+            $pdf->CellFitUTF8(81, 5, implode(' | ', $partes_id), 0, 1, 'L');
+        }
+        $pdf->SetX($x2 + 2);
+        $pdf->CellFitUTF8(81, 5, 'Direccion: ' . ($dest_dir ?: 'Retiro en deposito'), 0, 1, 'L');
+        if ($dest_loc !== '') {
+            $pdf->SetX($x2 + 2);
+            $pdf->CellFitUTF8(81, 5, 'Localidad: ' . $dest_loc, 0, 1, 'L');
+        }
+        $pdf->SetX($x2 + 2);
+        $pdf->CellFitUTF8(81, 5, 'Cliente: ' . ($datos['razon_social'] ?? 'N/A'), 0, 1, 'L');
     } else {
-        $pdf->Ln(6);
-        $pdf->SetX($x2);
-    }
-    if ($datos['tercero_celular']) {
-        $pdf->CellUTF8(80, 6, 'Telefono: ' . $datos['tercero_celular'], 0, 1, 'L');
-    } else {
-        $pdf->Ln(6);
+        // Formato directo con el cliente
+        $pdf->SetFont('Arial', 'B', 9);
+        $pdf->CellFitUTF8(81, 5, 'Razon Social: ' . ($datos['razon_social'] ?? 'N/A'), 0, 1, 'L');
+        $pdf->SetFont('Arial', '', 9);
+        $pdf->SetX($x2 + 2);
+        $pdf->CellFitUTF8(81, 5, 'RUC: ' . ($datos['ruc'] ?? 'N/A'), 0, 1, 'L');
+        $pdf->SetX($x2 + 2);
+        $pdf->CellFitUTF8(81, 5, 'Direccion: ' . ($datos['direccion'] ?? 'N/A'), 0, 1, 'L');
+        $pdf->SetX($x2 + 2);
+        $pdf->CellFitUTF8(81, 5, 'Ubicacion: ' . trim(($datos['localidad'] ?? '') . ' ' . ($datos['departamento'] ?? '')), 0, 1, 'L');
     }
 
     // Continuar después de los marcos
     $pdf->SetXY(15, $y + 45);
 
     // Detalle de mercadería
-    $pdf->SetFont('Arial', 'B', 12);
-    $pdf->CellUTF8(0, 10, 'DETALLE DE LA MERCADERIA', 0, 1, 'L');
+    // Anchos de columna rebalanceados al ancho imprimible de 180 mm (210 - 15 - 15)
+    $w_cod  = 22;
+    $w_desc = 58;
+    $w_cant = 18;
+    $w_uni  = 18;
+    $w_lote = 42; // Ampliado de 20 mm a 42 mm para dar espacio real a descripciones de lotes
+    $w_venc = 22; // Ajustado de 25 mm a 22 mm
+    $row_h  = 6.5;
 
-    // Encabezado de tabla
-    $pdf->SetFont('Arial', 'B', 9);
-    $pdf->SetFillColor(230, 230, 230);
-    $pdf->CellUTF8(25, 8, 'Codigo', 1, 0, 'C', true);
-    $pdf->CellUTF8(70, 8, 'Descripcion', 1, 0, 'C', true);
-    $pdf->CellUTF8(20, 8, 'Cantidad', 1, 0, 'C', true);
-    $pdf->CellUTF8(15, 8, 'Unidad', 1, 0, 'C', true);
-    $pdf->CellUTF8(20, 8, 'Lote', 1, 0, 'C', true);
-    $pdf->CellUTF8(25, 8, 'Vencimiento', 1, 1, 'C', true);
+    // Función auxiliar para imprimir encabezado de tabla
+    $printTableHeader = function() use ($pdf, $w_cod, $w_desc, $w_cant, $w_uni, $w_lote, $w_venc) {
+        $pdf->SetFont('Arial', 'B', 8.5);
+        $pdf->SetFillColor(230, 230, 230);
+        $pdf->CellUTF8($w_cod, 7, 'Codigo', 1, 0, 'C', true);
+        $pdf->CellUTF8($w_desc, 7, 'Descripcion', 1, 0, 'C', true);
+        $pdf->CellUTF8($w_cant, 7, 'Cantidad', 1, 0, 'C', true);
+        $pdf->CellUTF8($w_uni, 7, 'Unidad', 1, 0, 'C', true);
+        $pdf->CellUTF8($w_lote, 7, 'Lote', 1, 0, 'C', true);
+        $pdf->CellUTF8($w_venc, 7, 'Vencimiento', 1, 1, 'C', true);
+        $pdf->SetFont('Arial', '', 8.5);
+        $pdf->SetFillColor(255, 255, 255);
+    };
 
-    // Datos de productos
-    $pdf->SetFont('Arial', '', 9);
-    $pdf->SetFillColor(255, 255, 255);
+    $pdf->SetFont('Arial', 'B', 11);
+    $pdf->CellUTF8(0, 8, 'DETALLE DE LA MERCADERIA', 0, 1, 'L');
+    $printTableHeader();
+
+    // Datos de productos y cálculo de totales consolidados
+    $total_cantidad = 0.0;
+    $total_volumen  = 0.0;
+    $total_valor    = 0.0;
 
     foreach ($productos_grupo as $producto) {
-        $cantidad_final = $producto['cantidad_final'];
-        $descripcion = strlen($producto['descripcion']) > 35 ? 
-                      substr($producto['descripcion'], 0, 32) . '...' : 
-                      $producto['descripcion'];
-        
-        $pdf->CellUTF8(25, 7, $producto['codigo'], 1, 0, 'C');
-        $pdf->CellUTF8(70, 7, $descripcion, 1, 0, 'L');
-        $pdf->CellUTF8(20, 7, number_format($cantidad_final, 3), 1, 0, 'C');
-        $pdf->CellUTF8(15, 7, $producto['unidad'], 1, 0, 'C');
-        $pdf->CellUTF8(20, 7, $producto['lote'] ?? 'N/A', 1, 0, 'C');
-        $pdf->CellUTF8(25, 7, ($producto['fecha_vencimiento']) ? date('d/m/Y', strtotime($producto['fecha_vencimiento'])) : '-', 1, 1, 'C');
+        // Control de salto de página si la siguiente fila sobrepasa el límite inferior
+        if ($pdf->GetY() + $row_h > 270) {
+            $pdf->AddPage();
+            $pdf->SetFont('Arial', 'B', 10);
+            $pdf->CellUTF8(0, 6, 'DETALLE DE LA MERCADERIA (Continuacion)', 0, 1, 'L');
+            $printTableHeader();
+        }
+
+        $cantidad_final = (float)($producto['cantidad_final'] ?? 0);
+        $vol_unit       = (float)($producto['volumen'] ?? 0);
+        $precio_unit    = (float)($producto['precio'] ?? 0);
+
+        $total_cantidad += $cantidad_final;
+        $total_volumen  += ($cantidad_final * $vol_unit);
+        $total_valor    += ($cantidad_final * $precio_unit);
+
+        $lote_txt = !empty($producto['lote']) ? $producto['lote'] : 'Sin Lote';
+        $venc_txt = (!empty($producto['fecha_vencimiento']) && $producto['fecha_vencimiento'] !== '0000-00-00') ? date('d/m/Y', strtotime($producto['fecha_vencimiento'])) : '-';
+
+        $pdf->CellFitUTF8($w_cod, $row_h, $producto['codigo'] ?? '', 1, 0, 'C');
+        $pdf->CellFitUTF8($w_desc, $row_h, $producto['descripcion'] ?? '', 1, 0, 'L');
+        $pdf->CellFitUTF8($w_cant, $row_h, number_format((float)$cantidad_final, 3), 1, 0, 'C');
+        $pdf->CellFitUTF8($w_uni, $row_h, $producto['unidad'] ?? '', 1, 0, 'C');
+        $pdf->CellFitUTF8($w_lote, $row_h, $lote_txt, 1, 0, 'C');
+        $pdf->CellFitUTF8($w_venc, $row_h, $venc_txt, 1, 1, 'C');
     }
 
-    $pdf->Ln(5);
+    // Fila resumen en tabla: Total Unidades / Bultos
+    $pdf->SetFont('Arial', 'B', 8.5);
+    $pdf->SetFillColor(245, 247, 250);
+    $pdf->CellFitUTF8($w_cod + $w_desc, 6.5, 'TOTAL UNIDADES / BULTOS:', 1, 0, 'R', true);
+    $pdf->CellFitUTF8($w_cant, 6.5, number_format((float)$total_cantidad, 3), 1, 0, 'C', true);
+    $pdf->CellFitUTF8($w_uni + $w_lote + $w_venc, 6.5, '', 1, 1, 'C', true);
+
+    $pdf->Ln(2);
+
+    // Salto de página preventivo si el bloque resumen de carga no entra
+    if ($pdf->GetY() + 18 > 270) {
+        $pdf->AddPage();
+    }
+
+    // Tarjeta de Resumen Logístico de Carga (Cubicaje M³ y Valor Total)
+    $box_y = $pdf->GetY();
+    $pdf->SetFillColor(248, 250, 252);
+    $pdf->SetDrawColor(203, 213, 225);
+    $pdf->Rect(15, $box_y, 180, 15, 'DF');
+
+    $pdf->SetXY(18, $box_y + 1.8);
+    $pdf->SetFont('Arial', 'B', 8);
+    $pdf->SetTextColor(100, 116, 139);
+    $pdf->CellUTF8(60, 4, 'CANTIDAD TOTAL DE CARGA:', 0, 0, 'L');
+    $pdf->CellUTF8(60, 4, 'VOLUMEN TOTAL (M' . chr(179) . '):', 0, 0, 'L');
+    $pdf->CellUTF8(55, 4, 'VALOR DECLARADO TOTAL:', 0, 1, 'L');
+
+    $pdf->SetXY(18, $box_y + 6.8);
+    $pdf->SetFont('Arial', 'B', 10.5);
+
+    // 1. Cantidad y renglones
+    $pdf->SetTextColor(30, 41, 59);
+    $pdf->CellUTF8(60, 6, count($productos_grupo) . ' renglones (' . number_format($total_cantidad, 0) . ' u.)', 0, 0, 'L');
+
+    // 2. Volumen Total m³
+    $pdf->SetTextColor(2, 132, 199);
+    $vol_txt = formatearVolumen($total_volumen) . ' m' . chr(179);
+    $pdf->CellUTF8(60, 6, $vol_txt, 0, 0, 'L');
+
+    // 3. Valor Total $
+    $pdf->SetTextColor(22, 101, 52);
+    $val_txt = '$ ' . number_format($total_valor, 2, ',', '.');
+    $pdf->CellUTF8(55, 6, $val_txt, 0, 1, 'L');
+
+    $pdf->SetTextColor(0, 0, 0);
+    $pdf->SetDrawColor(0, 0, 0);
+    $pdf->SetY($box_y + 18);
+
+    // Evitar duplicación entre Condiciones de Entrega (remito) y Observaciones (movimientos),
+    // incluyendo registros históricos que guardaron " | Remito: <condiciones>" en observaciones.
+    $cond_print = trim((string)($datos['condiciones_entrega'] ?? ''));
+    $obs_print  = trim((string)($datos['observaciones'] ?? ''));
+    if ($cond_print !== '' && $obs_print !== '') {
+        // Quitar la porción base sin eventuales sufijos " | [ANULADO]..." para comparar también con históricos
+        $cond_base = trim(preg_replace('/\s*\|?\s*\[ANULADO.*$/i', '', $cond_print));
+        foreach (array_unique(array_filter([$cond_print, $cond_base])) as $c_cmp) {
+            $obs_print = str_replace([' | Remito: ' . $c_cmp, 'Remito: ' . $c_cmp], '', $obs_print);
+            if (mb_strtolower(trim($obs_print), 'UTF-8') === mb_strtolower(trim($c_cmp), 'UTF-8')) {
+                $obs_print = '';
+            }
+        }
+        $obs_print = trim($obs_print, " |\t\n\r\0\x0B");
+    }
+
+    // Comprobar si cabe el bloque final (condiciones + observaciones + firmas)
+    $espacio_necesario = 55;
+    if ($cond_print !== '') $espacio_necesario += 15;
+    if ($obs_print !== '') $espacio_necesario += 15;
+
+    // Si el bloque de firmas no cabe completo, mover a página siguiente para evitar firmas huérfanas
+    if ($pdf->GetY() + $espacio_necesario > 275) {
+        $pdf->AddPage();
+    }
 
     // Condiciones de entrega
-    if ($datos['condiciones_entrega']) {
-        $pdf->SetFont('Arial', 'B', 11);
-        $pdf->CellUTF8(0, 8, 'CONDICIONES DE ENTREGA:', 0, 1, 'L');
-        $pdf->SetFont('Arial', '', 10);
-        $pdf->MultiCellUTF8(0, 6, $datos['condiciones_entrega'], 0, 'L');
-        $pdf->Ln(5);
+    if ($cond_print !== '') {
+        $pdf->SetFont('Arial', 'B', 10);
+        $pdf->CellUTF8(0, 6, 'CONDICIONES DE ENTREGA:', 0, 1, 'L');
+        $pdf->SetFont('Arial', '', 9);
+        $pdf->MultiCellUTF8(0, 5, $cond_print, 0, 'L');
+        $pdf->Ln(2);
     }
 
-    // Observaciones si existen
-    if ($datos['observaciones']) {
-        $pdf->SetFont('Arial', 'B', 11);
-        $pdf->CellUTF8(0, 8, 'OBSERVACIONES:', 0, 1, 'L');
-        $pdf->SetFont('Arial', '', 10);
-        $pdf->MultiCellUTF8(0, 6, $datos['observaciones'], 0, 'L');
-        $pdf->Ln(5);
+    // Observaciones si existen (sin duplicar condiciones de entrega)
+    if ($obs_print !== '') {
+        $pdf->SetFont('Arial', 'B', 10);
+        $pdf->CellUTF8(0, 6, 'OBSERVACIONES:', 0, 1, 'L');
+        $pdf->SetFont('Arial', '', 9);
+        $pdf->MultiCellUTF8(0, 5, $obs_print, 0, 'L');
+        $pdf->Ln(2);
     }
 
     // Espacio para firmas
-    $pdf->Ln(15);
-    $pdf->SetFont('Arial', 'B', 11);
-    $pdf->CellUTF8(0, 8, 'FIRMAS Y CONFORMIDAD', 0, 1, 'C');
-    $pdf->Ln(10);
+    $pdf->Ln(4);
+    $pdf->SetFont('Arial', 'B', 10);
+    $pdf->CellUTF8(0, 6, 'FIRMAS Y CONFORMIDAD', 0, 1, 'C');
+    $pdf->Ln(6);
 
     // Líneas de firma
-    $pdf->SetFont('Arial', '', 10);
-    $pdf->CellUTF8(90, 6, '', 0, 0, 'C');
-    $pdf->CellUTF8(90, 6, '', 0, 1, 'C');
+    $pdf->SetFont('Arial', '', 9);
+    $pdf->CellUTF8(90, 5, '________________________________', 0, 0, 'C');
+    $pdf->CellUTF8(90, 5, '________________________________', 0, 1, 'C');
 
-    $pdf->CellUTF8(90, 6, '________________________________', 0, 0, 'C');
-    $pdf->CellUTF8(90, 6, '________________________________', 0, 1, 'C');
+    $pdf->CellUTF8(90, 5, $es_entrada ? 'Firma del Entregador/Transportista' : 'Firma del Emisor/Expedidor', 0, 0, 'C');
+    $pdf->CellUTF8(90, 5, $es_entrada ? 'Firma y Aclaracion de Almacen (Receptor)' : 'Firma y Aclaracion del Receptor', 0, 1, 'C');
 
-    $pdf->CellUTF8(90, 6, $es_entrada ? 'Firma del Entregador/Transportista' : 'Firma del Emisor/Expedidor', 0, 0, 'C');
-    $pdf->CellUTF8(90, 6, $es_entrada ? 'Firma y Aclaracion de Almacen (Receptor)' : 'Firma y Aclaracion del Receptor', 0, 1, 'C');
+    $pdf->Ln(4);
+    $pdf->CellUTF8(90, 5, 'Nombre: ____________________', 0, 0, 'C');
+    $pdf->CellUTF8(90, 5, 'Nombre: ____________________', 0, 1, 'C');
 
-    $pdf->Ln(5);
-    $pdf->CellUTF8(90, 6, 'Nombre: ____________________', 0, 0, 'C');
-    $pdf->CellUTF8(90, 6, 'Nombre: ____________________', 0, 1, 'C');
-
-    $pdf->CellUTF8(90, 6, 'Fecha: ______________________', 0, 0, 'C');
-    $pdf->CellUTF8(90, 6, 'Fecha: ______________________', 0, 1, 'C');
+    $pdf->CellUTF8(90, 5, 'Fecha: ______________________', 0, 0, 'C');
+    $pdf->CellUTF8(90, 5, 'Fecha: ______________________', 0, 1, 'C');
 
     // Pie de página con información adicional
-    $pdf->Ln(10);
+    $pdf->Ln(6);
     $pdf->SetFont('Arial', 'I', 8);
     $pdf->CellUTF8(0, 4, ($es_entrada ? 'Ubicacion de destino: ' : 'Ubicacion de origen: ') . ($datos['lugar_completo'] ?? 'No especificada'), 0, 1, 'L');
-    if ($datos['grupo_operacion']) {
+    if (!empty($datos['grupo_operacion'])) {
         $pdf->CellUTF8(0, 4, 'ID de operacion: ' . $datos['grupo_operacion'], 0, 1, 'L');
     }
 

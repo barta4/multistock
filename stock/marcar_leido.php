@@ -9,7 +9,12 @@ if (!is_logged_in() || $_SERVER['REQUEST_METHOD'] !== 'POST') {
     exit;
 }
 
-$data = json_decode(file_get_contents('php://input'), true);
+$data = json_decode(file_get_contents('php://input'), true) ?: [];
+if (!validate_csrf_token($data['csrf_token'] ?? '')) {
+    http_response_code(403);
+    echo json_encode(['success' => false, 'error' => 'Token CSRF inválido']);
+    exit;
+}
 $notification_id = $data['id'] ?? 0;
 $usuario_id = $_SESSION['user_id'];
 

@@ -6,9 +6,9 @@ $success = '';
 $valid_token = false;
 $user_data = null;
 
-// Verificar token
-if (isset($_GET['token'])) {
-    $token = $_GET['token'];
+// Verificar token (en la BD se guarda el hash SHA-256; el link lleva el token original)
+if (isset($_GET['token']) && $_GET['token'] !== '') {
+    $token = hash('sha256', $_GET['token']);
     
     // Buscar token válido y no expirado
     $stmt = $pdo->prepare("
@@ -34,13 +34,13 @@ if (isset($_GET['token'])) {
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && $valid_token) {
     $new_password = $_POST['new_password'] ?? '';
     $confirm_password = $_POST['confirm_password'] ?? '';
-    $token = $_POST['token'] ?? '';
+    $token = hash('sha256', $_POST['token'] ?? '');
     
     // Validaciones
     if (empty($new_password)) {
         $error = "La nueva contraseña es obligatoria.";
-    } elseif (strlen($new_password) < 6) {
-        $error = "La contraseña debe tener al menos 6 caracteres.";
+    } elseif (strlen($new_password) < 8) {
+        $error = "La contraseña debe tener al menos 8 caracteres.";
     } elseif ($new_password !== $confirm_password) {
         $error = "Las contraseñas no coinciden.";
     } else {
@@ -241,7 +241,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $valid_token) {
                         <i class="bi bi-lock me-2"></i>Nueva Contraseña
                     </label>
                     <input type="password" class="form-control" name="new_password" id="new_password" 
-                           required minlength="6" placeholder="Mínimo 6 caracteres">
+                           required minlength="8" placeholder="Mínimo 8 caracteres">
                     <div id="passwordStrength" class="password-strength"></div>
                 </div>
 
@@ -292,8 +292,8 @@ document.addEventListener('DOMContentLoaded', function() {
         let strength = 0;
         let feedback = [];
 
-        if (password.length >= 6) strength++;
-        else feedback.push('al menos 6 caracteres');
+        if (password.length >= 8) strength++;
+        else feedback.push('al menos 8 caracteres');
 
         if (password.match(/[a-z]/)) strength++;
         else feedback.push('una letra minúscula');
@@ -359,7 +359,7 @@ document.addEventListener('DOMContentLoaded', function() {
             }
         } else {
             matchDiv.textContent = '';
-            submitBtn.disabled = password.length < 6;
+            submitBtn.disabled = password.length < 8;
         }
     }
 });

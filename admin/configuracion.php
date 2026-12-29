@@ -9,7 +9,11 @@ $error = '';
 
 // Procesar el formulario cuando se envía
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    if (!validate_csrf_token($_POST['csrf_token'] ?? '')) {
+        $error = "Error de validación de seguridad (CSRF). Recargá la página e intentá nuevamente.";
+    } else {
     try {
+        generate_csrf_token();
         $pdo->beginTransaction();
 
         // 1. Manejar la subida del logo si se proporciona un nuevo archivo
@@ -48,17 +52,20 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
         }
 
-        // 2. Actualizar los demás campos de texto
-        foreach ($_POST as $clave => $valor) {
-            // Ignorar el botón de guardar
-            if ($clave === 'guardar') continue;
-
-            // Usar INSERT ... ON DUPLICATE KEY UPDATE para crear la clave si no existe.
+        // 2. Actualizar únicamente claves permitidas (whitelist explícita)
+        $claves_permitidas = [
+            'nombre_empresa', 'ruc', 'direccion', 'telefono',
+            'email', 'sitio_web', 'api_token_1', 'api_token_2',
+            'remito_preimpreso_offset_x', 'remito_preimpreso_offset_y',
+        ];
+        foreach ($claves_permitidas as $clave) {
+            if (!array_key_exists($clave, $_POST)) continue;
+            $valor = trim((string)$_POST[$clave]);
             $stmt = $pdo->prepare("
                 INSERT INTO configuracion (clave, valor) VALUES (?, ?)
                 ON DUPLICATE KEY UPDATE valor = VALUES(valor)
             ");
-            $stmt->execute([$clave, trim($valor)]);
+            $stmt->execute([$clave, $valor]);
         }
 
         $pdo->commit();
@@ -68,8 +75,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         registrar_auditoria($pdo, 'CONFIGURACION_ACTUALIZADA', "El usuario actualizó la configuración del sistema.");
 
     } catch (Exception $e) {
-        $pdo->rollBack();
+        if ($pdo->inTransaction()) $pdo->rollBack();
         $error = "Error al actualizar la configuración: " . $e->getMessage();
+    }
     }
 }
 
@@ -93,6 +101,8 @@ try {
     <link rel="stylesheet" href="../css/style.css">
 </head>
 <body>
+<?php require_once __DIR__ . '/../includes/navbar.php'; render_navbar($pdo, 'config'); ?>
+
     <div class="container">
         <div class="main-card">
             <div class="header-section">
@@ -109,6 +119,7 @@ try {
                 <?php endif; ?>
 
                 <form method="post" enctype="multipart/form-data" class="form-section">
+                    <input type="hidden" name="csrf_token" value="<?= generate_csrf_token(); ?>">
                     <div class="row g-4">
                         <!-- Campos de texto -->
                         <div class="col-md-6">
@@ -134,6 +145,21 @@ try {
                         <div class="col-md-6">
                             <label for="sitio_web" class="form-label fw-bold">Sitio Web</label>
                             <input type="text" class="form-control" id="sitio_web" name="sitio_web" value="<?= htmlspecialchars($config_data['sitio_web'] ?? '') ?>">
+                        </div>
+
+                        <!-- Calibración de Impresión Preimpresa -->
+                        <div class="col-12"><hr class="my-4"></div>
+                        <div class="col-12">
+                            <h5 class="fw-bold"><i class="bi bi-printer-fill"></i> Calibración de Remito Preimpreso (Imprenta A4)</h5>
+                            <p class="text-muted small mb-0">Si al imprimir sobre la hoja preimpresa el texto sale levemente corrido, ajustá estos desplazamientos en milímetros (valores positivos mueven hacia la derecha / abajo; negativos hacia la izquierda / arriba).</p>
+                        </div>
+                        <div class="col-md-6">
+                            <label for="remito_preimpreso_offset_x" class="form-label fw-bold">Desplazamiento Horizontal (mm)</label>
+                            <input type="number" step="0.5" min="-25" max="25" class="form-control" id="remito_preimpreso_offset_x" name="remito_preimpreso_offset_x" value="<?= htmlspecialchars($config_data['remito_preimpreso_offset_x'] ?? '0') ?>">
+                        </div>
+                        <div class="col-md-6">
+                            <label for="remito_preimpreso_offset_y" class="form-label fw-bold">Desplazamiento Vertical (mm)</label>
+                            <input type="number" step="0.5" min="-25" max="25" class="form-control" id="remito_preimpreso_offset_y" name="remito_preimpreso_offset_y" value="<?= htmlspecialchars($config_data['remito_preimpreso_offset_y'] ?? '0') ?>">
                         </div>
 
                         <!-- Sección de API Keys -->
@@ -177,9 +203,6 @@ try {
                     </div>
 
                     <div class="d-flex justify-content-end gap-2 mt-5">
-                        <a href="../public/dashboard.php" class="btn btn-secondary">
-                            <i class="bi bi-arrow-left-circle"></i> Volver al Dashboard
-                        </a>
                         <button type="submit" name="guardar" class="btn btn-primary">
                             <i class="bi bi-save-fill"></i> Guardar Cambios
                         </button>

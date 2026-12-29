@@ -1,0 +1,11 @@
+# No enviar credenciales ni datos locales al contexto de build
+.env
+.git
+.gitignore
+tmp/
+testsprite_tests/
+*.log
+*.sql
+imports/inbox/
+imports/processed/
+imports/errors/

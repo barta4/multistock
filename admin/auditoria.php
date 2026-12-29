@@ -78,6 +78,8 @@ $usuarios = $pdo->query("SELECT id, username FROM usuarios ORDER BY username ASC
     <link rel="stylesheet" href="../css/style.css">
 </head>
 <body>
+<?php require_once __DIR__ . '/../includes/navbar.php'; render_navbar($pdo, 'config'); ?>
+
     <div class="container">
         <div class="main-card">
             <div class="header-section">
@@ -193,12 +195,6 @@ $usuarios = $pdo->query("SELECT id, username FROM usuarios ORDER BY username ASC
                         </ul>
                     </nav>
                 <?php endif; ?>
-
-                <div class="mt-4 text-center">
-                    <a href="../public/dashboard.php" class="btn btn-secondary">
-                        <i class="bi bi-arrow-left-circle"></i> Volver al Dashboard
-                    </a>
-                </div>
             </div>
         </div>
     </div>

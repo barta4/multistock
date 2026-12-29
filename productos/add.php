@@ -1,7 +1,10 @@
 <?php
 require_once __DIR__.'/../includes/auth.php';
 require_once __DIR__.'/../config/db.php';
+require_once __DIR__.'/../includes/lotes_helpers.php';
 require_login();
+require_permission('productos.crear', $pdo);
+asegurar_esquema_lotes($pdo);
 
 // Obtener categorías, marcas/modelos y clientes existentes
 $categorias = $pdo->query("SELECT id, nombre FROM categorias ORDER BY nombre")->fetchAll();
@@ -29,8 +32,15 @@ $volumen = null;
 $peso_kg = null;
 $stock_minimo = null;
 $precio = 0.0;
+$controla_lote = !empty($_POST['controla_lote']) ? 1 : 0;
+$controla_vencimiento = !empty($_POST['controla_vencimiento']) ? 1 : 0;
 
-if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && !validate_csrf_token($_POST['csrf_token'] ?? '')) {
+    $error = "Error de validación de seguridad (CSRF token inválido). Por favor reintente.";
+}
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && empty($error)) {
+    generate_csrf_token();
     // Actualizar valores desde POST para re-poblar el formulario en caso de error
     $codigo              = trim($_POST['codigo']);
     $descripcion         = trim($_POST['descripcion']);
@@ -114,11 +124,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if (empty($error)) {
         $stmt = $pdo->prepare(
             "INSERT INTO productos
-            (codigo, descripcion, categoria_id, marca_id, modelo, referencia_fabrica, volumen, peso_kg, unidad, stock_minimo, precio, observaciones, cliente_id)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+            (codigo, descripcion, categoria_id, marca_id, modelo, referencia_fabrica, volumen, peso_kg, unidad, stock_minimo, controla_lote, controla_vencimiento, precio, observaciones, cliente_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
         );
         $stmt->execute([
-            $codigo, $descripcion, $categoria_id, $marca_id, $modelo, $referencia_fabrica, $volumen, $peso_kg, $unidad, $stock_minimo, $precio, $observaciones, $cliente_id
+            $codigo, $descripcion, $categoria_id, $marca_id, $modelo, $referencia_fabrica, $volumen, $peso_kg, $unidad, $stock_minimo, $controla_lote, $controla_vencimiento, $precio, $observaciones, $cliente_id
         ]);
         header("Location: list.php?status=added");
         exit;
@@ -250,6 +260,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     </style>
 </head>
 <body>
+<?php require_once __DIR__ . '/../includes/navbar.php'; render_navbar($pdo, 'maestros'); ?>
+
 <div class="container">
     <div class="card">
         <div class="card-header">
@@ -263,6 +275,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 </div>
             <?php endif; ?>
             <form method="post" autocomplete="off" id="productForm">
+                <input type="hidden" name="csrf_token" value="<?= generate_csrf_token(); ?>">
                 <div class="row g-3">
                     <div class="col-md-6">
                         <label class="form-label">
@@ -430,6 +443,23 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                                    required
                                    placeholder="0.00"
                                    value="<?= $precio > 0 ? number_format($precio, 2, '.', '') : (isset($_POST['precio']) ? htmlspecialchars($_POST['precio']) : '') ?>">
+                        </div>
+                    </div>
+                    <div class="col-md-6 d-flex align-items-end">
+                        <div class="p-3 border rounded-3 bg-light w-100">
+                            <div class="fw-semibold small text-secondary mb-2">
+                                <i class="bi bi-shield-check me-1"></i>Control obligatorio en recepción
+                            </div>
+                            <div class="d-flex gap-4 flex-wrap">
+                                <div class="form-check form-switch">
+                                    <input class="form-check-input" type="checkbox" id="controla_lote" name="controla_lote" value="1" <?= $controla_lote ? 'checked' : '' ?>>
+                                    <label class="form-check-label" for="controla_lote">Exigir Lote</label>
+                                </div>
+                                <div class="form-check form-switch">
+                                    <input class="form-check-input" type="checkbox" id="controla_vencimiento" name="controla_vencimiento" value="1" <?= $controla_vencimiento ? 'checked' : '' ?>>
+                                    <label class="form-check-label" for="controla_vencimiento">Exigir Vencimiento</label>
+                                </div>
+                            </div>
                         </div>
                     </div>
                     <div class="col-md-12">

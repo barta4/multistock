@@ -1,8 +1,12 @@
 <?php
 require_once __DIR__.'/../includes/auth.php';
 require_once __DIR__.'/../config/db.php';
+require_once __DIR__.'/../includes/movimientos_helpers.php';
+require_once __DIR__.'/../includes/lotes_helpers.php';
 require_once __DIR__.'/../includes/notificaciones.php';
 require_permission('stock.revision.supervisor', $pdo);
+asegurar_permisos_movimientos($pdo);
+asegurar_esquema_lotes($pdo);
 
 // Establecer encoding correcto
 header('Content-Type: text/html; charset=UTF-8');
@@ -71,13 +75,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $grupo_operacion = $_POST['grupo_operacion'] ?? '';
     $movimiento_id = isset($_POST['movimiento_id']) ? intval($_POST['movimiento_id']) : 0;
     $csrf_token = $_POST['csrf_token'] ?? '';
-    $fecha_ingreso_manual = $_POST['fecha_ingreso_manual'] ?? '';
+    // Vacío = usar la fecha con la que se cargó la entrada
+    $fecha_ingreso_manual = trim($_POST['fecha_ingreso_manual'] ?? '');
+    $fecha_ingreso_original = trim($_POST['fecha_ingreso_original'] ?? '');
+    $fecha_manual_cambiada = ($fecha_ingreso_manual !== '' && ($fecha_ingreso_original === '' || $fecha_ingreso_manual !== $fecha_ingreso_original));
     
     // Arrays de edición por fila
     $fechas_vencimiento_post = $_POST['fecha_vencimiento'] ?? [];
+    $fechas_fabricacion_post = $_POST['fecha_fabricacion'] ?? [];
     $cantidades_revisadas_post = $_POST['cantidad_revisada'] ?? [];
 
-    if (!in_array($accion, ['aprobar', 'rechazar'])) {
+    if (!in_array($accion, ['aprobar', 'rechazar', 'anular', 'eliminar'])) {
         header("Location: pendientes_supervisor.php?error=1&msg=" . urlencode("Acción no permitida."));
         exit;
     }
@@ -107,134 +115,298 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
 
         if ($accion === 'aprobar') {
-            $fecha_para_stock = !empty($fecha_ingreso_manual) ? $fecha_ingreso_manual : date('Y-m-d');
+            $suma_cant_finales = 0;
+
+            if ($fecha_manual_cambiada && !preg_match('/^\d{4}-\d{2}-\d{2}$/', $fecha_ingreso_manual)) {
+                throw new Exception("La fecha de ingreso manual ('{$fecha_ingreso_manual}') no es válida.");
+            }
 
             foreach ($movimientos_a_procesar as $mov) {
                 $m_id = $mov['id'];
-                
-                // Valores editados por el supervisor si se enviaron
-                $cant_final = isset($cantidades_revisadas_post[$m_id]) ? floatval($cantidades_revisadas_post[$m_id]) : floatval($mov['cantidad_revisada'] ?? $mov['cantidad']);
+                $direccion = movimiento_direccion($mov);
+
+                // Completar metadatos desde stock si el movimiento legacy solo tenía stock_id
+                if (!empty($mov['stock_id']) && (empty($mov['producto_id']) || empty($mov['cliente_id']) || empty($mov['lugar_id']))) {
+                    $stmt_stk_ref = $pdo->prepare("SELECT producto_id, cliente_id, lugar_id, lote, lote_id, fecha_vencimiento, fecha_fabricacion, fecha_ingreso FROM stock WHERE id = ?");
+                    $stmt_stk_ref->execute([$mov['stock_id']]);
+                    $stk_ref = $stmt_stk_ref->fetch(PDO::FETCH_ASSOC);
+                    if ($stk_ref) {
+                        $mov['producto_id']       = $mov['producto_id'] ?: $stk_ref['producto_id'];
+                        $mov['cliente_id']        = $mov['cliente_id'] ?: $stk_ref['cliente_id'];
+                        $mov['lugar_id']          = $mov['lugar_id'] ?: $stk_ref['lugar_id'];
+                        $mov['lote']              = ($mov['lote'] !== null && $mov['lote'] !== '') ? $mov['lote'] : $stk_ref['lote'];
+                        $mov['lote_id']           = $mov['lote_id'] ?: $stk_ref['lote_id'];
+                        $mov['fecha_vencimiento'] = $mov['fecha_vencimiento'] ?: $stk_ref['fecha_vencimiento'];
+                        $mov['fecha_fabricacion'] = $mov['fecha_fabricacion'] ?: $stk_ref['fecha_fabricacion'];
+                    }
+                }
+
+                // Fecha de ingreso real de ESTA recepción: se respeta la fecha cargada en
+                // cada línea. El campo manual del supervisor solo la sobrescribe si fue
+                // modificado explícitamente.
+                $fecha_para_stock = $fecha_manual_cambiada
+                    ? $fecha_ingreso_manual
+                    : (!empty($mov['fecha_ingreso']) ? $mov['fecha_ingreso'] : date('Y-m-d'));
+
+                // Cantidad efectiva (siempre como MAGNITUD positiva)
+                $cant_raw = isset($cantidades_revisadas_post[$m_id]) ? $cantidades_revisadas_post[$m_id] : ($mov['cantidad_revisada'] ?? $mov['cantidad']);
+                $cant_final = intval($cant_raw);
+                if ($cant_final < 0 && $direccion === -1) {
+                    // Compatibilidad legacy: ajustes con el signo cargado en la cantidad
+                    $cant_final = abs($cant_final);
+                }
                 if ($cant_final < 0) {
                     throw new Exception("La cantidad para el movimiento #{$m_id} no puede ser negativa.");
                 }
+                $suma_cant_finales += $cant_final;
 
-                $fecha_venc_final = array_key_exists($m_id, $fechas_vencimiento_post) 
-                    ? (!empty($fechas_vencimiento_post[$m_id]) ? $fechas_vencimiento_post[$m_id] : null) 
-                    : $mov['fecha_vencimiento'];
+                $fecha_venc_raw = array_key_exists($m_id, $fechas_vencimiento_post)
+                    ? $fechas_vencimiento_post[$m_id]
+                    : ($mov['fecha_vencimiento'] ?? null);
+                $fecha_fab_raw = array_key_exists($m_id, $fechas_fabricacion_post)
+                    ? $fechas_fabricacion_post[$m_id]
+                    : ($mov['fecha_fabricacion'] ?? null);
 
-                if ($mov['stock_id']) {
-                    // VALIDACIÓN CRÍTICA: Restas (Salidas, ajustes negativos)
-                    $stmt_check_stock = $pdo->prepare("
-                        SELECT 
-                            s.cantidad - COALESCE((
-                                SELECT SUM(COALESCE(m.cantidad_revisada, m.cantidad))
-                                FROM movimientos_stock m
-                                WHERE m.stock_id = s.id AND m.estado IN ('pendiente', 'revisado_operario') AND m.id != ?
-                            ), 0) as stock_disponible
-                        FROM stock s WHERE s.id = ?
-                        FOR UPDATE
-                    ");
-                    $stmt_check_stock->execute([$mov['id'], $mov['stock_id']]);
-                    $stock_disponible = $stmt_check_stock->fetchColumn();
-                    if ($stock_disponible === false || $cant_final > $stock_disponible) {
-                        throw new Exception("Stock insuficiente para el movimiento ID {$mov['id']}. Disponible: " . ($stock_disponible ?: 0) . ", Solicitado: {$cant_final}. La operación no puede ser aprobada.");
-                    }
+                [$fecha_venc_final, $fecha_fab_final] = lote_validar_fechas($fecha_venc_raw, $fecha_fab_raw);
 
-                    // Restar stock
-                    $stmt_stock = $pdo->prepare("SELECT cantidad FROM stock WHERE id = ?");
-                    $stmt_stock->execute([$mov['stock_id']]);
-                    $stock_actual = $stmt_stock->fetchColumn();
-                    
-                    if ($stock_actual !== false) {
-                        $nueva_cantidad = $stock_actual - $cant_final;
-                        $stmt_update_stk = $pdo->prepare("UPDATE stock SET cantidad = ? WHERE id = ?");
-                        $stmt_update_stk->execute([$nueva_cantidad, $mov['stock_id']]);
-                    }
-                    
-                    $stock_id_final = $mov['stock_id'];
-                } else {
-                    // Sumas (Entradas, transferencias recibidas, ajustes positivos)
-                    $lote_buscar = $mov['lote'] ?: '';
-                    
-                    $stmt_stock = $pdo->prepare("
-                        SELECT id, cantidad, fecha_vencimiento FROM stock 
-                        WHERE producto_id = ? AND cliente_id = ? AND lugar_id = ? AND lote = ?
-                    ");
-                    $stmt_stock->execute([$mov['producto_id'], $mov['cliente_id'], $mov['lugar_id'], $lote_buscar]);
-                    $stock_existente = $stmt_stock->fetch(PDO::FETCH_ASSOC);
-                    
-                    if ($stock_existente) {
-                        $nueva_cantidad = $stock_existente['cantidad'] + $cant_final;
-                        $fecha_venc_guardar = $fecha_venc_final ?: $stock_existente['fecha_vencimiento'];
-                        
-                        $stmt_update_stk = $pdo->prepare("
-                            UPDATE stock 
-                            SET cantidad = ?, fecha_ingreso = ?, fecha_vencimiento = ? 
-                            WHERE id = ?
+                $comentario_final = $comentario_supervisor;
+                $lote_id_final = !empty($mov['lote_id']) ? (int)$mov['lote_id'] : null;
+
+                if ($direccion === 1) {
+                    // ==================== SUMAS ====================
+                    // Entradas, ajustes positivos y pierna de destino de transferencias
+                    if ($cant_final > 0) {
+                        $lote_buscar = lote_normalizar_codigo($mov['lote'] ?? '');
+
+                        // REGLA WMS 1: validar contra el maestro `lotes` (FOR UPDATE) sin sobrescribir
+                        // jamás vencimiento ni fabricación de un lote existente.
+                        $lote_maestro = lote_obtener_o_crear(
+                            $pdo,
+                            (int)$mov['producto_id'],
+                            (int)$mov['cliente_id'],
+                            $lote_buscar,
+                            $fecha_venc_final,
+                            $fecha_fab_final
+                        );
+                        $lote_id_final = $lote_maestro ? (int)$lote_maestro['id'] : null;
+                        if ($lote_maestro) {
+                            $fecha_venc_final = $lote_maestro['fecha_vencimiento'];
+                            $fecha_fab_final  = $lote_maestro['fecha_fabricacion'];
+                        }
+
+                        $stmt_stock = $pdo->prepare("
+                            SELECT id, cantidad, fecha_vencimiento, fecha_fabricacion, fecha_ingreso, lote_id FROM stock
+                            WHERE producto_id = ? AND cliente_id = ? AND lugar_id = ? AND lote = ?
+                            FOR UPDATE
                         ");
-                        $stmt_update_stk->execute([$nueva_cantidad, $fecha_para_stock, $fecha_venc_guardar, $stock_existente['id']]);
-                        $stock_id_final = $stock_existente['id'];
+                        $stmt_stock->execute([$mov['producto_id'], $mov['cliente_id'], $mov['lugar_id'], $lote_buscar]);
+                        $stock_existente = $stmt_stock->fetch(PDO::FETCH_ASSOC);
+
+                        if ($stock_existente) {
+                            $nueva_cantidad = floatval($stock_existente['cantidad']) + $cant_final;
+
+                            // REGLA WMS 2: en entregas parciales del mismo lote NO se pisa
+                            // fecha_ingreso original ni se mutan vencimiento/fabricación.
+                            $stmt_update_stk = $pdo->prepare("
+                                UPDATE stock
+                                SET cantidad = ?,
+                                    lote_id = COALESCE(lote_id, ?)
+                                WHERE id = ?
+                            ");
+                            $stmt_update_stk->execute([$nueva_cantidad, $lote_id_final, $stock_existente['id']]);
+                            $stock_id_final = $stock_existente['id'];
+                        } else {
+                            $stmt_create = $pdo->prepare("
+                                INSERT INTO stock (producto_id, cliente_id, lugar_id, cantidad, fecha_ingreso, fecha_vencimiento, fecha_fabricacion, lote, lote_id)
+                                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            ");
+                            $stmt_create->execute([
+                                $mov['producto_id'],
+                                $mov['cliente_id'],
+                                $mov['lugar_id'],
+                                $cant_final,
+                                $fecha_para_stock,
+                                $fecha_venc_final,
+                                $fecha_fab_final,
+                                $lote_buscar,
+                                $lote_id_final
+                            ]);
+                            $stock_id_final = $pdo->lastInsertId();
+                        }
                     } else {
-                        $stmt_create = $pdo->prepare("
-                            INSERT INTO stock (producto_id, cliente_id, lugar_id, cantidad, fecha_ingreso, fecha_vencimiento, lote) 
-                            VALUES (?, ?, ?, ?, ?, ?, ?)
-                        ");
-                        $stmt_create->execute([
-                            $mov['producto_id'], 
-                            $mov['cliente_id'], 
-                            $mov['lugar_id'], 
-                            $cant_final,
-                            $fecha_para_stock,
-                            $fecha_venc_final, 
-                            $lote_buscar
-                        ]);
-                        $stock_id_final = $pdo->lastInsertId();
+                        // Cantidad 0: no altera tabla stock
+                        $stock_id_final = $mov['stock_id'] ?? null;
+                        $comentario_final = trim($comentario_final . ($comentario_final ? ' | ' : '') . 'Ingreso en saldo 0 (sin impacto físico)');
+                    }
+                } else {
+                    // ==================== RESTAS ====================
+                    // Salidas, ajustes negativos y pierna de origen de transferencias
+                    if ($cant_final > 0) {
+                        if ($mov['stock_id']) {
+                            // Validación transaccional: disponible = físico - reservas pendientes (con signo real)
+                            $signo_rm = movimientos_signo_sql('rm');
+                            $stmt_check_stock = $pdo->prepare("
+                                SELECT s.cantidad - COALESCE((
+                                    SELECT SUM(COALESCE(rm.cantidad_revisada, rm.cantidad))
+                                    FROM movimientos_stock rm
+                                    WHERE rm.stock_id = s.id
+                                      AND rm.estado IN ('pendiente', 'revisado_operario')
+                                      AND rm.id != ?
+                                      AND {$signo_rm} = -1
+                                ), 0) as stock_disponible
+                                FROM stock s WHERE s.id = ?
+                                FOR UPDATE
+                            ");
+                            $stmt_check_stock->execute([$mov['id'], $mov['stock_id']]);
+                            $stock_disponible = $stmt_check_stock->fetchColumn();
+                            if ($stock_disponible === false || $cant_final > $stock_disponible) {
+                                throw new Exception("Stock insuficiente para el movimiento ID {$mov['id']}. Disponible: " . ($stock_disponible ?: 0) . ", Solicitado: {$cant_final}. La operación no puede ser aprobada.");
+                            }
+
+                            $stmt_update_stk = $pdo->prepare("
+                                UPDATE stock SET cantidad = cantidad - ? WHERE id = ?
+                            ");
+                            $stmt_update_stk->execute([$cant_final, $mov['stock_id']]);
+
+                            $stock_id_final = $mov['stock_id'];
+                        } else {
+                            // Resta sin lote asignado (ej.: conteo de inventario):
+                            // aplicar ahora contra lotes por FEFO, con lock pesimista.
+                            $stmt_lotes = $pdo->prepare("
+                                SELECT s.id, s.lote, s.cantidad
+                                FROM stock s
+                                WHERE s.producto_id = ? AND s.cliente_id = ? AND s.lugar_id = ? AND s.cantidad > 0
+                                ORDER BY CASE WHEN s.fecha_vencimiento IS NULL THEN 1 ELSE 0 END,
+                                         s.fecha_vencimiento ASC, s.fecha_ingreso ASC, s.id ASC
+                                FOR UPDATE
+                            ");
+                            $stmt_lotes->execute([$mov['producto_id'], $mov['cliente_id'], $mov['lugar_id']]);
+                            $lotes_afectables = $stmt_lotes->fetchAll(PDO::FETCH_ASSOC);
+
+                            $total_disponible = array_sum(array_column($lotes_afectables, 'cantidad'));
+                            if ($total_disponible < $cant_final) {
+                                throw new Exception("Stock insuficiente para el ajuste del movimiento ID {$mov['id']}. Disponible: {$total_disponible}, Solicitado: {$cant_final}.");
+                            }
+
+                            $restante = $cant_final;
+                            $stock_id_final = null;
+                            $detalles = [];
+                            foreach ($lotes_afectables as $lote) {
+                                if ($restante <= 0) break;
+                                $aplicar = min($restante, floatval($lote['cantidad']));
+                                $stmt_desc = $pdo->prepare("UPDATE stock SET cantidad = cantidad - ? WHERE id = ?");
+                                $stmt_desc->execute([$aplicar, $lote['id']]);
+                                $detalles[] = '#' . $lote['id'] . ($lote['lote'] !== '' ? " ({$lote['lote']})" : '') . ": -{$aplicar}";
+                                if ($stock_id_final === null) $stock_id_final = $lote['id'];
+                                $restante -= $aplicar;
+                            }
+                            if ($stock_id_final === null) {
+                                throw new Exception("No se encontró stock para aplicar el ajuste del movimiento ID {$mov['id']}.");
+                            }
+                            if ($detalles) {
+                                $comentario_final = trim($comentario_final . ($comentario_final ? ' | ' : '') . 'Aplicado contra lotes: ' . implode(', ', $detalles));
+                            }
+                        }
+                    } else {
+                        // Cantidad 0: no altera stock
+                        $stock_id_final = $mov['stock_id'] ?? null;
+                        $comentario_final = trim($comentario_final . ($comentario_final ? ' | ' : '') . 'Salida no despachada (saldo 0)');
                     }
                 }
 
                 // Actualizar movimiento_stock con valores aprobados finales
+                // Si la cantidad final aprobada es 0, queda como 'rechazado' para no afectar balances
+                $estado_mov_final = ($cant_final == 0 ? 'rechazado' : 'aprobado');
+
+                // Fecha de negocio del movimiento: las entradas usan la fecha de ingreso
+                // de esta recepción (respetando el override manual si el supervisor lo cambió).
+                $fecha_mov_final = $mov['fecha'];
+                $fecha_ingreso_mov_final = $mov['fecha_ingreso'];
+                if ($direccion === 1) {
+                    $fecha_ingreso_mov_final = $fecha_para_stock;
+                    $fecha_mov_final = fecha_movimiento_sql($fecha_para_stock);
+                }
+
                 $stmt_mov_upd = $pdo->prepare("
-                    UPDATE movimientos_stock 
-                    SET stock_id = ?,
+                    UPDATE movimientos_stock
+                    SET stock_id = COALESCE(?, stock_id),
+                        lote_id = COALESCE(?, lote_id),
                         cantidad_revisada = ?,
+                        fecha_ingreso = COALESCE(?, fecha_ingreso),
                         fecha_vencimiento = ?,
+                        fecha_fabricacion = ?,
+                        fecha = ?,
                         comentario_supervisor = ?,
-                        estado = 'aprobado',
+                        estado = ?,
                         fecha_aprobacion = NOW()
                     WHERE id = ?
                 ");
                 $stmt_mov_upd->execute([
                     $stock_id_final,
+                    $lote_id_final,
                     $cant_final,
+                    $fecha_ingreso_mov_final,
                     $fecha_venc_final,
-                    $comentario_supervisor,
+                    $fecha_fab_final,
+                    $fecha_mov_final,
+                    $comentario_final,
+                    $estado_mov_final,
                     $m_id
                 ]);
             }
 
-            // Si tiene remito asociado, pasarlo a 'emitido'
+            // Sincronizar remito y pedido asociado según los estados reales del grupo
+            // (emite si hay aprobados y 0 en flujo; anula solo si todos quedaron rechazados sin backorders ni pendientes)
             if (!empty($grupo_operacion)) {
-                $stmt_remito_upd = $pdo->prepare("UPDATE remitos SET estado = 'emitido', updated_at = NOW() WHERE grupo_operacion = ? AND estado = 'borrador'");
-                $stmt_remito_upd->execute([$grupo_operacion]);
+                sincronizar_estado_grupo_operacion($pdo, $grupo_operacion, $comentario_supervisor ?: 'Saldo 0');
             }
+        } elseif ($accion === 'anular') {
+            // Anulación definitiva de la operación y remito
+            cancelar_operacion_stock(
+                $pdo,
+                $grupo_operacion ?: null,
+                (int)$_SESSION['user_id'],
+                $comentario_supervisor ?: 'Anulación definitiva por Supervisor',
+                $movimiento_id ?: null
+            );
+        } elseif ($accion === 'eliminar') {
+            // Eliminación física definitiva (Admin)
+            if (!puede_eliminar_movimiento($pdo)) {
+                throw new Exception("No tienes permisos de Administrador para eliminar registros de la base de datos.");
+            }
+            eliminar_operacion_stock(
+                $pdo,
+                $grupo_operacion ?: null,
+                (int)$_SESSION['user_id'],
+                $comentario_supervisor ?: 'Eliminación física por Administrador',
+                $movimiento_id ?: null
+            );
         } elseif ($accion === 'rechazar') {
             // Devolver a pendiente para que el operario lo revise y corrija
             foreach ($movimientos_a_procesar as $mov) {
                 $m_id = $mov['id'];
-                $fecha_venc_final = array_key_exists($m_id, $fechas_vencimiento_post) && !empty($fechas_vencimiento_post[$m_id])
-                    ? $fechas_vencimiento_post[$m_id] 
-                    : $mov['fecha_vencimiento'];
+                $fecha_venc_raw = array_key_exists($m_id, $fechas_vencimiento_post)
+                    ? $fechas_vencimiento_post[$m_id]
+                    : ($mov['fecha_vencimiento'] ?? null);
+                $fecha_fab_raw = array_key_exists($m_id, $fechas_fabricacion_post)
+                    ? $fechas_fabricacion_post[$m_id]
+                    : ($mov['fecha_fabricacion'] ?? null);
+                [$fecha_venc_final, $fecha_fab_final] = lote_validar_fechas($fecha_venc_raw, $fecha_fab_raw);
+                if (movimiento_direccion($mov) === 1) {
+                    lote_validar_consistencia($pdo, (int)$mov['producto_id'], $mov['lote'], $fecha_venc_final, $fecha_fab_final, (int)$m_id, $grupo_operacion ?: null);
+                }
 
                 $stmt_rej = $pdo->prepare("
                     UPDATE movimientos_stock 
                     SET estado = 'pendiente', 
                         fecha_vencimiento = ?,
+                        fecha_fabricacion = ?,
                         comentario_supervisor = ?, 
                         fecha_revision_operario = NULL,
                         revisor_operario_id = NULL
                     WHERE id = ?
                 ");
-                $stmt_rej->execute([$fecha_venc_final, $comentario_supervisor, $m_id]);
+                $stmt_rej->execute([$fecha_venc_final, $fecha_fab_final, $comentario_supervisor, $m_id]);
             }
 
             // Notificar al operario
@@ -248,10 +420,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
 
         $pdo->commit();
-        header("Location: pendientes_supervisor.php?ok=1");
+        if ($accion === 'eliminar') {
+            header("Location: pendientes_supervisor.php?ok_eliminado=1");
+        } elseif ($accion === 'anular') {
+            header("Location: pendientes_supervisor.php?ok_anulado=1");
+        } else {
+            header("Location: pendientes_supervisor.php?ok=1");
+        }
         exit;
-    } catch (Exception $e) {
-        $pdo->rollBack();
+    } catch (\Throwable $e) {
+        if ($pdo->inTransaction()) {
+            $pdo->rollBack();
+        }
         header("Location: pendientes_supervisor.php?error=1&msg=" . urlencode($e->getMessage()));
         exit;
     }
@@ -263,26 +443,42 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 $stmt_movimientos = $pdo->query("
     SELECT 
         m.*,
-        p.descripcion AS producto,
+        COALESCE(m.producto_id, s.producto_id) AS producto_id,
+        COALESCE(m.cliente_id, s.cliente_id) AS cliente_id,
+        COALESCE(m.lugar_id, s.lugar_id) AS lugar_id,
+        COALESCE(m.fecha_vencimiento, s.fecha_vencimiento) AS fecha_vencimiento,
+        COALESCE(m.fecha_fabricacion, s.fecha_fabricacion) AS fecha_fabricacion,
+        COALESCE(p.descripcion, CONCAT('Producto #', COALESCE(m.producto_id, s.producto_id, 0), ' (sin catálogo)')) AS producto,
         p.codigo AS producto_codigo,
         p.unidad AS producto_unidad,
-        c.razon_social AS cliente,
+        COALESCE(c.razon_social, 'Sin cliente') AS cliente,
         CONCAT(d.nombre, ' - ', l.codigo) AS lugar_completo,
         l.codigo AS lugar_codigo,
         u_orig.nombre AS usuario_creador,
         u_rev.nombre AS usuario_revisor,
         t.nombre AS tercero_nombre,
         t.apellido AS tercero_apellido,
-        COALESCE(s.lote, m.lote) AS lote_efectivo
+        ag.nombre AS agencia_nombre,
+        m.numero_guia,
+        COALESCE(s.lote, m.lote) AS lote_efectivo,
+        lm.id AS lote_maestro_id,
+        rem.numero_remito,
+        rem.estado AS remito_estado
     FROM movimientos_stock m
-    LEFT JOIN productos p ON m.producto_id = p.id
-    LEFT JOIN clientes c ON m.cliente_id = c.id
-    LEFT JOIN lugares l ON m.lugar_id = l.id
+    LEFT JOIN stock s ON m.stock_id = s.id
+    LEFT JOIN productos p ON COALESCE(m.producto_id, s.producto_id) = p.id
+    LEFT JOIN clientes c ON COALESCE(m.cliente_id, s.cliente_id) = c.id
+    LEFT JOIN lugares l ON COALESCE(m.lugar_id, s.lugar_id) = l.id
     LEFT JOIN depositos d ON l.deposito_id = d.id
     LEFT JOIN usuarios u_orig ON m.usuario_id = u_orig.id
     LEFT JOIN usuarios u_rev ON m.revisor_operario_id = u_rev.id
     LEFT JOIN terceros t ON m.tercero_id = t.id
-    LEFT JOIN stock s ON m.stock_id = s.id
+    LEFT JOIN agencias ag ON m.agencia_id = ag.id
+    LEFT JOIN lotes lm ON lm.producto_id = COALESCE(m.producto_id, s.producto_id)
+                      AND lm.codigo = TRIM(COALESCE(NULLIF(m.lote, ''), s.lote))
+                      AND COALESCE(NULLIF(m.lote, ''), s.lote) IS NOT NULL
+                      AND TRIM(COALESCE(NULLIF(m.lote, ''), s.lote)) <> ''
+    LEFT JOIN remitos rem ON m.grupo_operacion = rem.grupo_operacion
     WHERE m.estado = 'revisado_operario'
     ORDER BY COALESCE(m.fecha_revision_operario, m.fecha_creacion) ASC, m.id ASC
 ");
@@ -299,13 +495,19 @@ foreach ($all_movimientos as $m_item) {
             'grupo_operacion' => $m_item['grupo_operacion'] ?? null,
             'movimiento_id' => $m_item['id'],
             'tipo' => $m_item['tipo'],
+            'fecha_ingreso' => $m_item['fecha_ingreso'] ?? null,
             'cliente' => $m_item['cliente'],
             'usuario_creador' => $m_item['usuario_creador'],
             'usuario_revisor' => $m_item['usuario_revisor'],
             'fecha_creacion' => $m_item['fecha_creacion'],
+            'fecha' => $m_item['fecha'] ?? null,
             'fecha_revision_operario' => $m_item['fecha_revision_operario'],
             'comentario_operario_general' => $m_item['comentario_operario'],
             'tercero' => trim(($m_item['tercero_nombre'] ?? '') . ' ' . ($m_item['tercero_apellido'] ?? '')),
+            'agencia' => trim((string)($m_item['agencia_nombre'] ?? '')),
+            'numero_guia' => trim((string)($m_item['numero_guia'] ?? '')),
+            'numero_remito' => $m_item['numero_remito'] ?? null,
+            'remito_estado' => $m_item['remito_estado'] ?? null,
             'items' => []
         ];
     }
@@ -415,6 +617,8 @@ foreach ($all_movimientos as $m_item) {
     </style>
 </head>
 <body>
+<?php require_once __DIR__ . '/../includes/navbar.php'; render_navbar($pdo, 'operaciones'); ?>
+
 <div class="container py-4">
     <div class="main-card shadow-lg border-0">
         <!-- Header -->
@@ -432,9 +636,6 @@ foreach ($all_movimientos as $m_item) {
                     <span class="badge bg-white text-primary px-3 py-2 fs-6 shadow-sm">
                         <i class="bi bi-hourglass-split me-1"></i> <?= count($operaciones) ?> operaciones pendientes
                     </span>
-                    <a href="../public/dashboard.php" class="btn btn-light btn-sm px-3 shadow-sm">
-                        <i class="bi bi-house-door me-1"></i> Dashboard
-                    </a>
                 </div>
             </div>
         </div>
@@ -447,6 +648,26 @@ foreach ($all_movimientos as $m_item) {
                     <div>
                         <strong>¡Operación procesada con éxito!</strong><br>
                         El estado del movimiento y el stock físico han sido actualizados en el sistema.
+                    </div>
+                </div>
+            <?php endif; ?>
+
+            <?php if(isset($_GET['ok_eliminado'])): ?>
+                <div class="alert alert-success d-flex align-items-center shadow-sm mb-4">
+                    <i class="bi bi-trash3-fill fs-4 me-3"></i>
+                    <div>
+                        <strong>¡Operación eliminada con éxito!</strong><br>
+                        Los registros han sido eliminados definitivamente de la base de datos.
+                    </div>
+                </div>
+            <?php endif; ?>
+
+            <?php if(isset($_GET['ok_anulado'])): ?>
+                <div class="alert alert-warning d-flex align-items-center shadow-sm mb-4">
+                    <i class="bi bi-x-circle-fill fs-4 me-3"></i>
+                    <div>
+                        <strong>¡Operación anulada con éxito!</strong><br>
+                        La operación fue cancelada y el stock reservado ha sido liberado.
                     </div>
                 </div>
             <?php endif; ?>
@@ -506,8 +727,10 @@ foreach ($all_movimientos as $m_item) {
                                         </div>
                                         <div class="small text-muted">
                                             <strong>Cliente:</strong> <span class="text-dark fw-semibold"><?= htmlspecialchars($op['cliente'] ?: 'Varios') ?></span>
-                                            <?php if(!empty($op['tercero'])): ?>
-                                                | <strong>Tercero:</strong> <?= htmlspecialchars($op['tercero']) ?>
+                                            <?php if(!empty($op['agencia'])): ?>
+                                                | <span class="badge bg-primary-subtle text-primary border border-primary-subtle"><i class="bi bi-truck me-1"></i>Agencia: <?= htmlspecialchars($op['agencia']) ?><?= !empty($op['numero_guia']) ? ' (Guía: ' . htmlspecialchars($op['numero_guia']) . ')' : '' ?></span>
+                                            <?php elseif(!empty($op['tercero'])): ?>
+                                                | <span class="badge bg-secondary-subtle text-secondary-emphasis border border-secondary-subtle"><i class="bi bi-person-badge me-1"></i>Tercero: <?= htmlspecialchars($op['tercero']) ?></span>
                                             <?php endif; ?>
                                         </div>
                                     </div>
@@ -537,6 +760,11 @@ foreach ($all_movimientos as $m_item) {
                                     <span class="badge bg-light text-dark border px-2 py-1">
                                         Cant. Revisada: <strong><?= number_format($cant_total_rev, 3) ?></strong>
                                     </span>
+                                    <?php if (!empty($op['fecha'])): ?>
+                                    <span class="badge bg-light text-dark border px-2 py-1">
+                                        <i class="bi bi-calendar-event me-1"></i> Fecha: <strong><?= date('d/m/Y', strtotime($op['fecha'])) ?></strong>
+                                    </span>
+                                    <?php endif; ?>
 
                                     <?php if($has_modifications): ?>
                                         <span class="badge bg-warning text-dark px-2 py-1">
@@ -555,9 +783,26 @@ foreach ($all_movimientos as $m_item) {
                                     <?php endif; ?>
 
                                     <?php if($op['es_grupo'] && !empty($op['grupo_operacion'])): ?>
-                                        <a href="../remitos/genera_remito.php?grupo_operacion=<?= urlencode($op['grupo_operacion']) ?>" target="_blank" class="badge bg-info text-white ms-auto text-decoration-none px-2 py-1">
-                                            <i class="bi bi-printer me-1"></i> Ver Remito
-                                        </a>
+                                        <div class="ms-auto d-flex align-items-center gap-2">
+                                            <a href="../remitos/genera_remito.php?grupo_operacion=<?= urlencode($op['grupo_operacion']) ?>" target="_blank" class="badge bg-info text-white text-decoration-none px-2 py-1">
+                                                <i class="bi bi-printer me-1"></i> <?= !empty($op['numero_remito']) ? 'Remito #' . htmlspecialchars($op['numero_remito']) : 'Ver Remito' ?>
+                                            </a>
+                                            <?php if(!empty($op['remito_estado'])): ?>
+                                                <?php
+                                                $r_st = $op['remito_estado'];
+                                                $st_badge = match($r_st) {
+                                                    'entregado' => 'bg-success text-white',
+                                                    'emitido'   => 'bg-primary text-white',
+                                                    'anulado'   => 'bg-danger text-white',
+                                                    'borrador'  => 'bg-secondary text-white',
+                                                    default     => 'bg-light text-dark'
+                                                };
+                                                ?>
+                                                <span class="badge <?= $st_badge ?> px-2 py-1" style="font-size: 0.75rem;">
+                                                    <?= ucfirst(htmlspecialchars($r_st)) ?>
+                                                </span>
+                                            <?php endif; ?>
+                                        </div>
                                     <?php endif; ?>
                                 </div>
                             </div>
@@ -626,24 +871,37 @@ foreach ($all_movimientos as $m_item) {
                                                         <input 
                                                             type="number" 
                                                             name="cantidad_revisada[<?= $item['id'] ?>]" 
-                                                            step="0.001" 
+                                                            step="1" 
                                                             min="0" 
                                                             class="form-control form-control-sm text-center fw-bold border-primary shadow-none mx-auto" 
                                                             style="max-width: 100px;"
-                                                            value="<?= $i_rev ?>"
-                                                            title="Cantidad final que impactará en el stock">
+                                                            value="<?= intval($i_rev) ?>"
+                                                            onkeydown="if(event.key === '.' || event.key === ',' || event.key === 'e' || event.key === 'E' || event.key === '-' || event.key === '+') event.preventDefault();"
+                                                            oninput="this.value = this.value.replace(/[^0-9]/g, '');"
+                                                            title="Cantidad final entera que impactará en el stock">
                                                     </td>
                                                     <td>
+                                                        <?php $lote_inm_sup = !empty($item['lote_maestro_id']) && movimiento_direccion($item) === 1; ?>
                                                         <div class="d-flex flex-column gap-1">
                                                             <input 
                                                                 type="date" 
                                                                 name="fecha_vencimiento[<?= $item['id'] ?>]" 
-                                                                class="form-control form-control-sm supervisor-venc-input" 
+                                                                class="form-control form-control-sm supervisor-venc-input <?= $lote_inm_sup ? 'bg-light' : '' ?>" 
                                                                 value="<?= htmlspecialchars($item['fecha_vencimiento'] ?? '') ?>"
-                                                                onchange="updateSupervisorVenc(this)"
-                                                                title="Puedes editar la fecha de vencimiento del lote antes de aprobar">
+                                                                <?= $lote_inm_sup ? 'readonly' : 'onchange="updateSupervisorVenc(this)"' ?>
+                                                                title="<?= $lote_inm_sup ? 'Lote existente en el maestro: fecha inmutable' : 'Puedes editar la fecha de vencimiento del lote antes de aprobar' ?>">
+                                                            <input 
+                                                                type="date" 
+                                                                name="fecha_fabricacion[<?= $item['id'] ?>]" 
+                                                                class="form-control form-control-sm <?= $lote_inm_sup ? 'bg-light' : '' ?>" 
+                                                                value="<?= htmlspecialchars($item['fecha_fabricacion'] ?? '') ?>"
+                                                                <?= $lote_inm_sup ? 'readonly' : '' ?>
+                                                                title="<?= $lote_inm_sup ? 'Lote existente en el maestro: fabricación inmutable' : 'Fecha de fabricación del lote (opcional)' ?>">
                                                             <div class="venc-status-pill">
                                                                 <?= formatDate($item['fecha_vencimiento']) ?>
+                                                                <?php if ($lote_inm_sup): ?>
+                                                                    <span class="badge bg-secondary-subtle text-secondary border ms-1" style="font-size: 0.65rem;"><i class="bi bi-lock-fill"></i> Maestro</span>
+                                                                <?php endif; ?>
                                                             </div>
                                                         </div>
                                                     </td>
@@ -684,13 +942,14 @@ foreach ($all_movimientos as $m_item) {
                                             <label class="form-label fw-semibold text-dark small mb-1">
                                                 <i class="bi bi-calendar-check text-primary me-1"></i> Fecha Ingreso Real al Stock
                                             </label>
+                                            <input type="hidden" name="fecha_ingreso_original" value="<?= htmlspecialchars($op['fecha_ingreso'] ?? date('Y-m-d')) ?>">
                                             <input 
                                                 type="date" 
                                                 name="fecha_ingreso_manual" 
                                                 class="form-control form-control-sm bg-white" 
-                                                value="<?= date('Y-m-d') ?>"
+                                                value="<?= htmlspecialchars($op['fecha_ingreso'] ?? date('Y-m-d')) ?>"
                                                 title="Fecha efectiva que se registrará en el stock">
-                                            <small class="text-muted" style="font-size: 0.7rem;">Por defecto: fecha actual</small>
+                                            <small class="text-muted" style="font-size: 0.7rem;">Por defecto: fecha cargada en la entrada</small>
                                         </div>
 
                                         <div class="col-lg-5 col-md-8">
@@ -705,22 +964,43 @@ foreach ($all_movimientos as $m_item) {
                                                 maxlength="255">
                                         </div>
 
-                                        <div class="col-lg-4 col-md-12 d-flex justify-content-end gap-2 mt-auto">
+                                        <div class="col-lg-4 col-md-12 d-flex justify-content-end gap-2 mt-auto flex-wrap">
                                             <button 
                                                 type="submit" 
                                                 name="accion" 
                                                 value="rechazar" 
-                                                class="btn btn-danger btn-sm px-3 shadow-sm"
-                                                onclick="return confirm('¿Está seguro de RECHAZAR esta operación? Se devolverá al operario para su corrección.');">
-                                                <i class="bi bi-x-circle me-1"></i> Rechazar
+                                                class="btn btn-outline-warning btn-sm px-2 shadow-sm"
+                                                onclick="return confirm('¿Devolver esta operación al operario para su corrección?');"
+                                                title="Devolver al operario para corregir datos">
+                                                <i class="bi bi-arrow-counterclockwise me-1"></i> Devolver
                                             </button>
                                             <button 
                                                 type="submit" 
                                                 name="accion" 
+                                                value="anular" 
+                                                class="btn btn-danger btn-sm px-3 shadow-sm"
+                                                onclick="return confirm('¿Confirma la ANULACIÓN DEFINITIVA de esta operación? Se cancelará el remito y se liberará el stock reservado.');"
+                                                title="Cancelar definitivamente la operación y remito">
+                                                <i class="bi bi-x-circle-fill me-1"></i> Anular
+                                            </button>
+                                            <?php if (puede_eliminar_movimiento($pdo)): ?>
+                                                <button 
+                                                    type="submit" 
+                                                    name="accion" 
+                                                    value="eliminar" 
+                                                    class="btn btn-outline-danger btn-sm px-2 shadow-sm"
+                                                    onclick="return confirm('ATENCIÓN ADMIN: ¿Desea ELIMINAR FÍSICAMENTE estos registros de la base de datos? Esta acción es irreversible.');"
+                                                    title="Eliminar registros de la base de datos definitivamente (Solo Admin)">
+                                                    <i class="bi bi-trash3 me-1"></i> Eliminar
+                                                </button>
+                                            <?php endif; ?>
+                                            <button 
+                                                type="submit" 
+                                                name="accion" 
                                                 value="aprobar" 
-                                                class="btn btn-success btn-sm px-4 shadow-sm"
+                                                class="btn btn-success btn-sm px-3 shadow-sm"
                                                 onclick="return confirm('¿Confirma la APROBACIÓN de esta operación y la actualización inmediata del stock?');">
-                                                <i class="bi bi-check-circle-fill me-1"></i> Aprobar y Aplicar Stock
+                                                <i class="bi bi-check-circle-fill me-1"></i> Aprobar
                                             </button>
                                         </div>
                                     </div>
@@ -736,9 +1016,6 @@ foreach ($all_movimientos as $m_item) {
                     <p class="text-muted small mb-3">
                         Todas las operaciones revisadas por los operarios han sido procesadas o no se han enviado revisiones aún.
                     </p>
-                    <a href="../public/dashboard.php" class="btn btn-primary btn-sm px-3 shadow-sm">
-                        <i class="bi bi-arrow-left me-1"></i> Volver al Dashboard
-                    </a>
                 </div>
             <?php endif; ?>
         </div>

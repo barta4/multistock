@@ -6,7 +6,11 @@ require_permission('usuarios.crear', $pdo);
 $roles = $pdo->query("SELECT id, nombre FROM roles ORDER BY nombre")->fetchAll();
 
 $error = "";
-if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && !validate_csrf_token($_POST['csrf_token'] ?? '')) {
+    $error = "Error de validación de seguridad (CSRF token inválido). Por favor reintente.";
+}
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && empty($error)) {
     $username = trim($_POST['username']);
     $nombre = trim($_POST['nombre']);
     $email = trim($_POST['email']);
@@ -15,11 +19,21 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if (empty($username) || empty($nombre) || empty($email) || empty($password) || $rol_id <= 0) {
         $error = "Todos los campos son obligatorios.";
     } else {
-        $password_hash = password_hash($password, PASSWORD_DEFAULT);
-        $stmt = $pdo->prepare("INSERT INTO usuarios (username, password_hash, nombre, email, rol_id) VALUES (?, ?, ?, ?, ?)");
-        $stmt->execute([$username, $password_hash, $nombre, $email, $rol_id]);
-        header("Location: list.php");
-        exit;
+        $stmt_dup = $pdo->prepare("SELECT id FROM usuarios WHERE username = ?");
+        $stmt_dup->execute([$username]);
+        if ($stmt_dup->fetch()) {
+            $error = "El nombre de usuario ya existe. Elegí otro.";
+        } else {
+            try {
+                $password_hash = password_hash($password, PASSWORD_DEFAULT);
+                $stmt = $pdo->prepare("INSERT INTO usuarios (username, password_hash, nombre, email, rol_id) VALUES (?, ?, ?, ?, ?)");
+                $stmt->execute([$username, $password_hash, $nombre, $email, $rol_id]);
+                header("Location: list.php");
+                exit;
+            } catch (PDOException $e) {
+                $error = "No se pudo crear el usuario: " . $e->getMessage();
+            }
+        }
     }
 }
 ?>
@@ -34,6 +48,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     <link rel="stylesheet" href="../css/style.css">
 </head>
 <body>
+<?php require_once __DIR__ . '/../includes/navbar.php'; render_navbar($pdo, 'config'); ?>
+
     <div class="container">
         <div class="main-card">
             <!-- Header -->
@@ -56,6 +72,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
                 <div class="form-section">
                     <form method="post" autocomplete="off">
+                        <input type="hidden" name="csrf_token" value="<?= generate_csrf_token() ?>">
                         <div class="mb-4">
                             <label for="nombre" class="form-label fw-bold">
                                 <i class="bi bi-person"></i>

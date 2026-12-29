@@ -1,7 +1,16 @@
 <?php
 require_once __DIR__.'/../includes/auth.php';
 require_once __DIR__.'/../config/db.php'; // Corregido para que apunte al archivo correcto
+require_once __DIR__.'/../includes/paginacion.php';
+require_once __DIR__.'/../includes/movimientos_helpers.php';
 require_permission('reportes.mayores.ver', $pdo);
+asegurar_permisos_movimientos($pdo);
+
+$completo = isset($_GET['completo']);
+$empresa = $pdo->query("SELECT valor FROM configuracion WHERE clave = 'nombre_empresa' LIMIT 1")->fetchColumn() ?: 'MultiStock';
+$qsCompleto = http_build_query(array_merge($_GET, ['completo' => 1]));
+$qsVolver = http_build_query(array_diff_key($_GET, ['completo' => 1]));
+$urlVolver = 'mayores.php' . ($qsVolver !== '' ? '?' . $qsVolver : '');
 
 if (!function_exists('formatearVolumen')) {
     function formatearVolumen($numero) {
@@ -36,6 +45,59 @@ if (!empty($cliente_id)) {
 if (!empty($producto_id)) {
     $where[] = "m.producto_id = ?";
     $params[] = intval($producto_id);
+}
+
+// Paginación por CLIENTE (así no se cortan los saldos acumulados ni los subtotales)
+$clientesBase = "
+    SELECT c.id AS cliente_id,
+           COALESCE(c.razon_social, 'Sin cliente') AS cliente,
+           COUNT(*) AS movimientos
+    FROM movimientos_stock m
+    LEFT JOIN clientes c ON m.cliente_id = c.id
+    WHERE " . implode(' AND ', $where) . "
+      AND (m.estado IS NULL OR m.estado NOT IN ('pendiente', 'revisado_operario', 'rechazado'))
+    GROUP BY c.id, c.razon_social
+";
+if ($completo) {
+    // Modo "reporte completo": todos los clientes, sin paginación (para imprimir/PDF)
+    $stmtClientes = $pdo->prepare($clientesBase);
+    $stmtClientes->execute($params);
+    $clientesPagina = $stmtClientes->fetchAll(PDO::FETCH_ASSOC);
+    $pagClientes = [
+        'datos' => $clientesPagina,
+        'total' => count($clientesPagina),
+        'pagina' => 1,
+        'paginas' => 1,
+        'por_pagina' => max(1, count($clientesPagina)),
+        'offset' => 0,
+    ];
+    $wherePagina = $where;
+    $paramsPagina = $params;
+} else {
+    $pagClientes = paginar_query($pdo, "SELECT *", "FROM ({$clientesBase}) t ORDER BY t.cliente", $params, 10);
+    $clientesPagina = $pagClientes['datos'];
+
+    $wherePagina = $where;
+    $paramsPagina = $params;
+    $idsClientes = [];
+    $conClientesNulos = false;
+    foreach ($clientesPagina as $cp) {
+        if ($cp['cliente_id'] === null) {
+            $conClientesNulos = true;
+        } else {
+            $idsClientes[] = (int) $cp['cliente_id'];
+        }
+    }
+    $condClientes = [];
+    if ($idsClientes) {
+        $phClientes = implode(',', array_fill(0, count($idsClientes), '?'));
+        $condClientes[] = "m.cliente_id IN ({$phClientes})";
+        $paramsPagina = array_merge($paramsPagina, $idsClientes);
+    }
+    if ($conClientesNulos) {
+        $condClientes[] = "m.cliente_id IS NULL";
+    }
+    $wherePagina[] = '(' . ($condClientes ? implode(' OR ', $condClientes) : '1=0') . ')';
 }
 
 // Consulta principal para obtener los movimientos
@@ -81,14 +143,46 @@ LEFT JOIN depositos d ON l.deposito_id = d.id
 LEFT JOIN usuarios u ON m.usuario_id = u.id
 LEFT JOIN remitos r ON m.grupo_operacion = r.grupo_operacion
 LEFT JOIN terceros t ON m.tercero_id = t.id
-WHERE " . implode(' AND ', $where) . "
-    AND (m.estado NOT IN ('pendiente', 'revisado_operario', 'rechazado') OR m.estado IS NULL)
+WHERE " . implode(' AND ', $wherePagina) . "
+    AND (m.estado IS NULL OR m.estado NOT IN ('pendiente', 'revisado_operario', 'rechazado'))
 ORDER BY c.razon_social, p.descripcion, m.fecha ASC, m.id ASC
 ";
 
 $stmt = $pdo->prepare($sql);
-$stmt->execute($params);
+$stmt->execute($paramsPagina);
 $movimientos = $stmt->fetchAll();
+
+// Saldo inicial: impacto canónico de movimientos aprobados anteriores a fecha_desde
+$where_inicial = ["m.fecha < ?", "(m.estado IS NULL OR m.estado NOT IN ('pendiente', 'revisado_operario', 'rechazado'))"];
+$params_inicial = [$fecha_desde . ' 00:00:00'];
+
+if (!empty($cliente_id)) {
+    $where_inicial[] = "m.cliente_id = ?";
+    $params_inicial[] = intval($cliente_id);
+}
+if (!empty($producto_id)) {
+    $where_inicial[] = "m.producto_id = ?";
+    $params_inicial[] = intval($producto_id);
+}
+
+$sql_saldo_inicial = "
+SELECT COALESCE(SUM(
+    CASE
+        WHEN m.tipo='entrada' THEN COALESCE(m.cantidad_revisada, m.cantidad)
+        WHEN m.tipo='salida' THEN -COALESCE(m.cantidad_revisada, m.cantidad)
+        WHEN m.tipo='ajuste' AND m.observaciones LIKE '%(Ajuste -)%' THEN -COALESCE(m.cantidad_revisada, m.cantidad)
+        WHEN m.tipo='ajuste' AND m.observaciones LIKE '%Conteo de inventario%' AND m.cantidad < 0 THEN -ABS(COALESCE(m.cantidad_revisada, m.cantidad))
+        WHEN m.tipo='ajuste' THEN COALESCE(m.cantidad_revisada, m.cantidad)
+        WHEN m.tipo='transferencia' AND (m.observaciones LIKE '%Salida de origen%' OR m.observaciones LIKE '%Traslado Origen%') THEN -COALESCE(m.cantidad_revisada, m.cantidad)
+        WHEN m.tipo='transferencia' AND (m.observaciones LIKE '%Entrada en destino%' OR m.observaciones LIKE '%Traslado Destino%') THEN COALESCE(m.cantidad_revisada, m.cantidad)
+        ELSE 0 END
+), 0) AS saldo_inicial
+FROM movimientos_stock m
+WHERE " . implode(' AND ', $where_inicial);
+
+$stmt_inicial = $pdo->prepare($sql_saldo_inicial);
+$stmt_inicial->execute($params_inicial);
+$saldo_inicial = (float)($stmt_inicial->fetchColumn() ?: 0);
 
 // Calcular saldos acumulados por producto-cliente
 $saldos = [];
@@ -107,8 +201,13 @@ foreach ($movimientos as $mov) {
     
     // Usar cantidad_revisada si está disponible, sino cantidad original
     $cantidad_efectiva = (float)($mov['cantidad_revisada'] ?? $mov['cantidad']);
-    if ($mov['tipo'] === 'ajuste' && strpos($mov['observaciones'], '(Ajuste -)') !== false) {
-        $cantidad_efectiva = -$cantidad_efectiva;
+    if ($mov['tipo'] === 'ajuste') {
+        $observaciones_ajuste = (string)($mov['observaciones'] ?? '');
+        if (strpos($observaciones_ajuste, '(Ajuste -)') !== false) {
+            $cantidad_efectiva = -$cantidad_efectiva;
+        } elseif (strpos($observaciones_ajuste, 'Conteo de inventario') !== false && (float)$mov['cantidad'] < 0) {
+            $cantidad_efectiva = -abs($cantidad_efectiva);
+        }
     }
     $volumen_unitario = (float)($mov['volumen_unitario'] ?? 0);
     $costo_unitario = (float)($mov['costo_unitario'] ?? 0);
@@ -137,19 +236,21 @@ foreach ($movimientos as $mov) {
             break;
 
         case 'transferencia':
-            if (strpos($mov['observaciones'], 'Traslado Destino') !== false) {
-                // Se comporta como entrada
-                $entrada = $cantidad_efectiva;
-                $volumen_entrada = $cantidad_efectiva * $volumen_unitario;
-                $saldos[$key] += $cantidad_efectiva;
-                $saldos_volumen[$key] += $volumen_entrada;
-            } else {
-                // Se comporta como salida (Traslado Origen)
+            $observaciones_transf = (string)($mov['observaciones'] ?? '');
+            if (strpos($observaciones_transf, 'Salida de origen') !== false || strpos($observaciones_transf, 'Traslado Origen') !== false) {
+                // Pierna origen: se comporta como salida
                 $salida = $cantidad_efectiva;
                 $volumen_salida = $cantidad_efectiva * $volumen_unitario;
                 $saldos[$key] -= $cantidad_efectiva;
                 $saldos_volumen[$key] -= $volumen_salida;
+            } elseif (strpos($observaciones_transf, 'Entrada en destino') !== false || strpos($observaciones_transf, 'Traslado Destino') !== false) {
+                // Pierna destino: se comporta como entrada
+                $entrada = $cantidad_efectiva;
+                $volumen_entrada = $cantidad_efectiva * $volumen_unitario;
+                $saldos[$key] += $cantidad_efectiva;
+                $saldos_volumen[$key] += $volumen_entrada;
             }
+            // Otra transferencia: sin efecto (0)
             break;
 
         case 'ajuste':
@@ -186,26 +287,41 @@ foreach ($movimientos as $mov) {
     $mov['volumen_salida'] = $volumen_salida;
     $mov['saldo_acumulado'] = $saldos[$key];
     $mov['saldo_volumen_acumulado'] = $saldos_volumen[$key];
-    $mov['costo_total'] = $costo_unitario * $cantidad_efectiva;
+    $mov['costo_total'] = ($entrada - $salida) * $costo_unitario;
     $mov['tercero'] = $tercero;
     
     $movimientos_procesados[] = $mov;
 }
 
-// Calcular totales generales
-$total_entradas = 0;
-$total_salidas = 0;
-$total_volumen_entradas = 0;
-$total_volumen_salidas = 0;
-$total_costo = 0;
-
-foreach ($movimientos_procesados as $mov) {
-    $total_entradas += $mov['entrada'];
-    $total_salidas += $mov['salida'];
-    $total_volumen_entradas += $mov['volumen_entrada'];
-    $total_volumen_salidas += $mov['volumen_salida'];
-    $total_costo += abs($mov['costo_total']);
-}
+// Totales globales (todo el filtro, no solo los clientes de la página)
+$impactoSql = "CASE
+    WHEN m.tipo='entrada' THEN COALESCE(m.cantidad_revisada, m.cantidad, 0)
+    WHEN m.tipo='salida' THEN -COALESCE(m.cantidad_revisada, m.cantidad, 0)
+    WHEN m.tipo='ajuste' AND m.observaciones LIKE '%(Ajuste -)%' THEN -COALESCE(m.cantidad_revisada, m.cantidad, 0)
+    WHEN m.tipo='ajuste' AND m.observaciones LIKE '%Conteo de inventario%' AND m.cantidad < 0 THEN -ABS(COALESCE(m.cantidad_revisada, m.cantidad, 0))
+    WHEN m.tipo='ajuste' THEN COALESCE(m.cantidad_revisada, m.cantidad, 0)
+    WHEN m.tipo='transferencia' AND (m.observaciones LIKE '%Salida de origen%' OR m.observaciones LIKE '%Traslado Origen%') THEN -COALESCE(m.cantidad_revisada, m.cantidad, 0)
+    WHEN m.tipo='transferencia' AND (m.observaciones LIKE '%Entrada en destino%' OR m.observaciones LIKE '%Traslado Destino%') THEN COALESCE(m.cantidad_revisada, m.cantidad, 0)
+    ELSE 0 END";
+$stmtTotales = $pdo->prepare("
+    SELECT COUNT(*) AS total_movimientos,
+           COALESCE(SUM(CASE WHEN ({$impactoSql}) > 0 THEN ({$impactoSql}) ELSE 0 END), 0) AS total_entradas,
+           COALESCE(SUM(CASE WHEN ({$impactoSql}) < 0 THEN -({$impactoSql}) ELSE 0 END), 0) AS total_salidas,
+           COALESCE(SUM(CASE WHEN ({$impactoSql}) > 0 THEN ({$impactoSql}) * COALESCE(p.volumen, 0) ELSE 0 END), 0) AS total_volumen_entradas,
+           COALESCE(SUM(CASE WHEN ({$impactoSql}) < 0 THEN -({$impactoSql}) * COALESCE(p.volumen, 0) ELSE 0 END), 0) AS total_volumen_salidas,
+           COALESCE(SUM(({$impactoSql}) * COALESCE(p.precio, 0)), 0) AS total_costo
+    FROM movimientos_stock m
+    LEFT JOIN productos p ON m.producto_id = p.id
+    WHERE " . implode(' AND ', $where) . "
+      AND (m.estado IS NULL OR m.estado NOT IN ('pendiente', 'revisado_operario', 'rechazado'))
+");
+$stmtTotales->execute($params);
+$tot = $stmtTotales->fetch(PDO::FETCH_ASSOC) ?: [];
+$total_entradas = (float)($tot['total_entradas'] ?? 0);
+$total_salidas = (float)($tot['total_salidas'] ?? 0);
+$total_volumen_entradas = (float)($tot['total_volumen_entradas'] ?? 0);
+$total_volumen_salidas = (float)($tot['total_volumen_salidas'] ?? 0);
+$total_costo = (float)($tot['total_costo'] ?? 0);
 
 // Agrupar por cliente para mostrar subtotales
 $movimientos_por_cliente = [];
@@ -217,9 +333,9 @@ foreach ($movimientos_procesados as $mov) {
     $movimientos_por_cliente[$cliente][] = $mov;
 }
 
-// Calcular estadísticas para las cards
-$total_movimientos = count($movimientos_procesados);
-$clientes_activos = count($movimientos_por_cliente);
+// Calcular estadísticas para las cards (globales)
+$total_movimientos = (int)($tot['total_movimientos'] ?? count($movimientos_procesados));
+$clientes_activos = (int)$pagClientes['total'];
 $saldo_total_unidades = $total_entradas - $total_salidas;
 $saldo_total_volumen = $total_volumen_entradas - $total_volumen_salidas;
 ?>
@@ -235,7 +351,19 @@ $saldo_total_volumen = $total_volumen_entradas - $total_volumen_salidas;
     <link rel="stylesheet" href="../css/mayores.css">
 </head>
 <body>
+<?php require_once __DIR__ . '/../includes/navbar.php'; render_navbar($pdo, 'reportes'); ?>
+
 <div class="container-fluid px-4 py-3">
+    <div class="print-only mb-3">
+        <h4 class="mb-1"><?= htmlspecialchars($empresa) ?> — Reporte de Mayores</h4>
+        <div class="small">
+            Período: <?= date('d/m/Y', strtotime($fecha_desde)) ?> al <?= date('d/m/Y', strtotime($fecha_hasta)) ?>
+            · Generado: <?= date('d/m/Y H:i') ?>
+            · Clientes: <?= count($clientesPagina) ?>
+            · Movimientos: <?= number_format($total_movimientos) ?>
+        </div>
+    </div>
+
     <!-- Header -->
     <div class="header-card p-4">
         <div class="d-flex justify-content-between align-items-center">
@@ -246,19 +374,39 @@ $saldo_total_volumen = $total_volumen_entradas - $total_volumen_salidas;
                 </h1>
                 <p class="mb-0 opacity-75">Detalle de movimientos de inventario por cliente</p>
             </div>
-            <div class="d-flex gap-2">
+            <div class="d-flex gap-2 flex-wrap">
                 <button onclick="exportarExcel()" class="btn btn-excel btn-modern">
                     <i class="bi bi-file-earmark-excel me-2"></i>Exportar Excel
                 </button>
-                <button onclick="window.print()" class="btn btn-light btn-modern">
-                    <i class="bi bi-printer me-2"></i>Imprimir
-                </button>
-                <a href="../reportes/reportestock.php" class="btn btn-light btn-modern">
-                    <i class="bi bi-arrow-left me-2"></i>Volver
-                </a>
+                <?php if ($completo): ?>
+                    <button onclick="window.print()" class="btn btn-light btn-modern">
+                        <i class="bi bi-printer me-2"></i>Imprimir / PDF
+                    </button>
+                    <a href="<?= htmlspecialchars($urlVolver) ?>" class="btn btn-outline-light btn-modern">
+                        <i class="bi bi-arrow-left me-2"></i>Volver
+                    </a>
+                <?php else: ?>
+                    <a href="?<?= htmlspecialchars($qsCompleto) ?>" class="btn btn-light btn-modern">
+                        <i class="bi bi-printer me-2"></i>Imprimir todo
+                    </a>
+                    <a href="mayores.php?completo=1&fecha_desde=2000-01-01&fecha_hasta=<?= date('Y-m-d') ?>"
+                       class="btn btn-outline-light btn-modern"
+                       onclick="return confirm('Esto incluye TODO el historial y puede tardar. ¿Continuar?');">
+                        <i class="bi bi-calendar-range me-2"></i>Histórico completo
+                    </a>
+                <?php endif; ?>
             </div>
         </div>
     </div>
+
+    <?php if ($completo): ?>
+    <div class="alert alert-info no-print d-flex justify-content-between align-items-center flex-wrap gap-2">
+        <div>
+            <strong>Reporte completo</strong> — <?= count($clientesPagina) ?> clientes, <?= number_format($total_movimientos) ?> movimientos.
+        </div>
+        <div class="small">Usá <strong>Imprimir / PDF</strong> y elegí “Guardar como PDF”, o <strong>Exportar Excel</strong>.</div>
+    </div>
+    <?php endif; ?>
 
     <!-- Stats Cards -->
     <div class="row g-3 mb-4">
@@ -302,7 +450,7 @@ $saldo_total_volumen = $total_volumen_entradas - $total_volumen_salidas;
             <div class="card stats-card danger text-white h-100 position-relative animate-in">
                 <div class="card-body p-3">
                     <div class="stats-number">
-                        $<?= number_format($total_costo, 2) ?>
+                        <?= ($total_costo < 0 ? '-$' . number_format(abs($total_costo), 2) : '$' . number_format($total_costo, 2)) ?>
                     </div>
                     <div class="stats-label">Monto Total General</div>
                     <i class="bi bi-cash-coin stats-icon"></i>
@@ -386,6 +534,18 @@ $saldo_total_volumen = $total_volumen_entradas - $total_volumen_salidas;
                         </tr>
                     </thead>
                     <tbody>
+                    <?php $clase_saldo_inicial = $saldo_inicial > 0 ? 'saldo-positivo' : ($saldo_inicial < 0 ? 'saldo-negativo' : 'saldo-cero'); ?>
+                    <tr>
+                        <td colspan="7" class="text-end fw-bold">
+                            SALDO INICIAL (al <?= htmlspecialchars(date('d/m/Y', strtotime($fecha_desde))) ?>):
+                        </td>
+                        <td>
+                            <span class="<?= $clase_saldo_inicial ?>"><?= number_format($saldo_inicial, 2) ?></span>
+                        </td>
+                        <td colspan="3"></td>
+                        <td colspan="2"></td>
+                        <td></td>
+                    </tr>
                     <?php if (count($movimientos_procesados) > 0): ?>
                         <?php foreach ($movimientos_por_cliente as $cliente => $movs_cliente): ?>
                             <!-- Header del Cliente -->
@@ -411,7 +571,7 @@ $saldo_total_volumen = $total_volumen_entradas - $total_volumen_salidas;
                                 $subtotal_salidas += $mov['salida'];
                                 $subtotal_vol_entradas += $mov['volumen_entrada'];
                                 $subtotal_vol_salidas += $mov['volumen_salida'];
-                                $subtotal_costo += abs($mov['costo_total']);
+                                $subtotal_costo += $mov['costo_total'];
                                 
                                 // Determinar clase CSS para el saldo
                                 $saldo = $mov['saldo_acumulado'];
@@ -424,10 +584,21 @@ $saldo_total_volumen = $total_volumen_entradas - $total_volumen_salidas;
                                             <?= htmlspecialchars($mov['numero_documento']) ?>
                                         </div>
                                         <?php if (!empty($mov['numero_remito'])): ?>
-                                            <small class="text-success">
-                                                <i class="bi bi-file-earmark-text me-1"></i>
-                                                Remito: <?= htmlspecialchars($mov['numero_remito']) ?>
-                                            </small>
+                                            <div>
+                                                <small class="text-primary fw-semibold">
+                                                    <i class="bi bi-file-earmark-text me-1"></i>Remito: <?= htmlspecialchars($mov['numero_remito']) ?>
+                                                </small>
+                                                <?php if (!empty($mov['estado_remito'])): 
+                                                    $st_r = strtolower($mov['estado_remito']);
+                                                    $cls_r = 'bg-secondary';
+                                                    if ($st_r === 'emitido') $cls_r = 'bg-primary';
+                                                    elseif ($st_r === 'entregado') $cls_r = 'bg-success';
+                                                    elseif ($st_r === 'borrador') $cls_r = 'bg-warning text-dark';
+                                                    elseif ($st_r === 'anulado') $cls_r = 'bg-danger';
+                                                ?>
+                                                    <span class="badge <?= $cls_r ?> ms-1" style="font-size: 0.65rem;"><?= ucfirst($st_r) ?></span>
+                                                <?php endif; ?>
+                                            </div>
                                         <?php endif; ?>
                                         <?php if ($mov['estado'] == 'pendiente'): ?>
                                             <br><span class="badge bg-warning text-dark">Pendiente</span>
@@ -491,7 +662,15 @@ $saldo_total_volumen = $total_volumen_entradas - $total_volumen_salidas;
                                         <?= formatearVolumen($mov['saldo_volumen_acumulado']) ?>
                                     </td>
                                     <td>$<?= number_format($mov['costo_unitario'], 2) ?></td>
-                                    <td>$<?= number_format(abs($mov['costo_total']), 2) ?></td>
+                                    <td>
+                                        <?php if ($mov['costo_total'] > 0): ?>
+                                            <span class="cantidad-positiva">+$<?= number_format($mov['costo_total'], 2) ?></span>
+                                        <?php elseif ($mov['costo_total'] < 0): ?>
+                                            <span class="cantidad-negativa">-$<?= number_format(abs($mov['costo_total']), 2) ?></span>
+                                        <?php else: ?>
+                                            <span class="cantidad-neutral">$0.00</span>
+                                        <?php endif; ?>
+                                    </td>
                                     <td>
                                         <small>
                                             <?= htmlspecialchars($mov['deposito']) ?> - 
@@ -514,7 +693,7 @@ $saldo_total_volumen = $total_volumen_entradas - $total_volumen_salidas;
                                 <td><strong>-<?= formatearVolumen($subtotal_vol_salidas) ?></strong></td>
                                 <td><strong><?= formatearVolumen($subtotal_vol_entradas - $subtotal_vol_salidas) ?></strong></td>
                                 <td></td>
-                                <td><strong>$<?= number_format($subtotal_costo, 2) ?></strong></td>
+                                <td><strong><?= ($subtotal_costo < 0 ? '-$' . number_format(abs($subtotal_costo), 2) : '$' . number_format($subtotal_costo, 2)) ?></strong></td>
                                 <td></td>
                             </tr>
                         <?php endforeach; ?>
@@ -531,7 +710,7 @@ $saldo_total_volumen = $total_volumen_entradas - $total_volumen_salidas;
                             <td><strong>-<?= formatearVolumen($total_volumen_salidas) ?></strong></td>
                             <td><strong><?= formatearVolumen($saldo_total_volumen) ?></strong></td>
                             <td></td>
-                            <td><strong>$<?= number_format($total_costo, 2) ?></strong></td>
+                            <td><strong><?= ($total_costo < 0 ? '-$' . number_format(abs($total_costo), 2) : '$' . number_format($total_costo, 2)) ?></strong></td>
                             <td></td>
                         </tr>
                     <?php else: ?>
@@ -547,6 +726,13 @@ $saldo_total_volumen = $total_volumen_entradas - $total_volumen_salidas;
                     <?php endif; ?>
                     </tbody>
                 </table>
+            </div>
+            <div class="px-3 pb-3<?= $completo ? ' text-muted small' : '' ?>">
+                <?php if ($completo): ?>
+                    Reporte completo: <?= count($clientesPagina) ?> clientes, <?= number_format($total_movimientos) ?> movimientos.
+                <?php else: ?>
+                    <?php render_paginacion($pagClientes, 'clientes'); ?>
+                <?php endif; ?>
             </div>
         </div>
     </div>
@@ -600,7 +786,7 @@ $saldo_total_volumen = $total_volumen_entradas - $total_volumen_salidas;
     <?php endif; ?>
 
     <!-- Búsqueda -->
-    <div class="row mt-4 mb-4">
+    <div class="row mt-4 mb-4 no-print">
         <div class="col-md-6">
             <div class="position-relative">
                 <i class="bi bi-search position-absolute top-50 start-0 translate-middle-y ms-3 text-muted"></i>

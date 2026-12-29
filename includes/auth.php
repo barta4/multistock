@@ -1,9 +1,15 @@
 <?php
-if (session_status() === PHP_SESSION_NONE) {
-    ini_set('session.cookie_httponly', 1);
-    ini_set('session.use_only_cookies', 1);
-    session_start();
+
+function msm_session_secure_start(): void {
+    if (session_status() === PHP_SESSION_NONE) {
+        $https = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') || (intval($_SERVER['SERVER_PORT'] ?? 0) === 443);
+        session_set_cookie_params(['lifetime'=>0,'path'=>'/','httponly'=>true,'samesite'=>'Lax','secure'=>$https]);
+        session_start();
+    }
 }
+
+msm_session_secure_start();
+
 require_once __DIR__.'/../config/db.php';
 
 // =============================================================================
@@ -76,16 +82,45 @@ function _load_user_permissions(int $uid, PDO $pdo): array {
 }
 
 /**
- * Invalida la caché de permisos del usuario en sesión.
- * Debe llamarse siempre que se cambie el rol o los permisos de un usuario.
+ * Devuelve la versión global de permisos almacenada en `configuracion` (cacheada por request).
+ */
+function _get_permissions_version(PDO $pdo): string {
+    static $version_req = null;
+    if ($version_req !== null) {
+        return $version_req;
+    }
+    try {
+        $stmt = $pdo->query("SELECT valor FROM configuracion WHERE clave = 'permisos_version' LIMIT 1");
+        $val = $stmt ? $stmt->fetchColumn() : false;
+        $version_req = ($val !== false && $val !== null) ? (string)$val : '0';
+    } catch (\Throwable $e) {
+        $version_req = '0';
+    }
+    return $version_req;
+}
+
+/**
+ * Invalida la caché de permisos del usuario en sesión y opcionalmente
+ * incrementa la versión global en BD para invalidar otras sesiones activas.
  *
  * @param int|null $uid  ID del usuario a invalidar. Si null, invalida el usuario actual.
  */
-function invalidate_permission_cache(?int $uid = null): void {
+function invalidate_permission_cache(?int $uid = null, ?PDO $pdo = null): void {
     if ($uid === null) {
-        unset($_SESSION['_permisos_cache']);
+        unset($_SESSION['_permisos_cache'], $_SESSION['_permisos_version']);
     } else {
-        unset($_SESSION['_permisos_cache'][$uid]);
+        unset($_SESSION['_permisos_cache'][$uid], $_SESSION['_permisos_version']);
+    }
+    if ($pdo !== null) {
+        try {
+            $nueva_ver = (string)microtime(true);
+            $pdo->prepare("
+                INSERT INTO configuracion (clave, valor) VALUES ('permisos_version', ?)
+                ON DUPLICATE KEY UPDATE valor = VALUES(valor)
+            ")->execute([$nueva_ver]);
+        } catch (\Throwable $e) {
+            error_log("Aviso invalidando permisos_version: " . $e->getMessage());
+        }
     }
 }
 
@@ -101,12 +136,14 @@ function can(string $permiso, PDO $pdo): bool {
     if (!is_logged_in()) return false;
 
     $uid = (int) $_SESSION['user_id'];
+    $ver_actual = _get_permissions_version($pdo);
 
-    // Cargar caché si no existe
-    if (!isset($_SESSION['_permisos_cache'][$uid])) {
+    // Recargar caché si no existe o si el admin actualizó permisos en otra sesión
+    if (!isset($_SESSION['_permisos_cache'][$uid]) || ($_SESSION['_permisos_version'] ?? '') !== $ver_actual) {
         // Verificar que las tablas de permisos existen antes de consultar
         try {
             $_SESSION['_permisos_cache'][$uid] = _load_user_permissions($uid, $pdo);
+            $_SESSION['_permisos_version'] = $ver_actual;
         } catch (\Exception $e) {
             // Si las tablas aún no existen (migración pendiente), fallback a user_has_role
             return false;
@@ -176,7 +213,9 @@ function require_operador(): void {
         header('Location: /public/login.php');
         exit;
     }
-    if (!can('stock.ver', $pdo)) {
+    // Mismo criterio que operador/login.php: Operador (1) o Admin (3)
+    $rol_operador = (int) ($_SESSION['rol_id'] ?? 0);
+    if (!in_array($rol_operador, [1, 3], true)) {
         http_response_code(403);
         die("Acceso denegado. Se requiere rol de Operador o Administrador.");
     }
@@ -203,7 +242,7 @@ function require_admin(): void {
 
 function generate_csrf_token(): string {
     if (session_status() === PHP_SESSION_NONE) {
-        session_start();
+        msm_session_secure_start();
     }
     if (empty($_SESSION['csrf_token'])) {
         $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
@@ -213,7 +252,7 @@ function generate_csrf_token(): string {
 
 function validate_csrf_token($submitted_token): bool {
     if (session_status() === PHP_SESSION_NONE) {
-        session_start();
+        msm_session_secure_start();
     }
     if (
         !isset($_SESSION['csrf_token']) ||

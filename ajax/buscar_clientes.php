@@ -19,11 +19,11 @@ if (strlen($query) >= 2) {
         $stmt = $pdo->prepare("
             SELECT id, razon_social, ruc
             FROM clientes 
-            WHERE razon_social LIKE :query OR ruc LIKE :query
+            WHERE razon_social LIKE :q1 OR ruc LIKE :q2
             ORDER BY razon_social 
             LIMIT 10
         ");
-        $stmt->execute([':query' => '%' . $query . '%']);
+        $stmt->execute([':q1' => '%' . $query . '%', ':q2' => '%' . $query . '%']);
         $clientes = $stmt->fetchAll(PDO::FETCH_ASSOC);
     } catch (Exception $e) {
         error_log("Error en búsqueda de clientes: " . $e->getMessage());

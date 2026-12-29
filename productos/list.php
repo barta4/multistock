@@ -1,17 +1,41 @@
 <?php
 require_once __DIR__.'/../includes/auth.php';
 require_once __DIR__.'/../config/db.php';
+require_once __DIR__.'/../includes/paginacion.php';
 require_login();
 
-$stmt = $pdo->query("
-    SELECT p.*, c.nombre AS categoria_nombre, m.nombre AS marca_nombre, cl.razon_social AS cliente_nombre
+$q = trim($_GET['q'] ?? '');
+$where_sql = '';
+$params = [];
+if ($q !== '') {
+    $like = "%{$q}%";
+    $where_sql = "WHERE (p.descripcion LIKE ? OR p.codigo LIKE ? OR p.unidad LIKE ? OR cl.razon_social LIKE ? OR m.nombre LIKE ? OR c.nombre LIKE ?)";
+    $params = [$like, $like, $like, $like, $like, $like];
+}
+
+$sql_select = "SELECT p.*, c.nombre AS categoria_nombre, m.nombre AS marca_nombre, cl.razon_social AS cliente_nombre";
+$sql_from_where = "FROM productos p
+    LEFT JOIN categorias c ON p.categoria_id = c.id
+    LEFT JOIN marcas m ON p.marca_id = m.id
+    LEFT JOIN clientes cl ON p.cliente_id = cl.id
+    {$where_sql}
+    ORDER BY p.id DESC";
+$pag = paginar_query($pdo, $sql_select, $sql_from_where, $params, 20);
+
+// Estadísticas agregadas sin paginación (respetan el filtro q)
+$stmt_stats = $pdo->prepare("
+    SELECT COUNT(*) AS total_productos,
+        COUNT(DISTINCT p.cliente_id) AS total_clientes,
+        COUNT(c.nombre) AS con_categoria,
+        COALESCE(SUM(p.precio), 0) AS valor_total
     FROM productos p
     LEFT JOIN categorias c ON p.categoria_id = c.id
     LEFT JOIN marcas m ON p.marca_id = m.id
     LEFT JOIN clientes cl ON p.cliente_id = cl.id
-    ORDER BY p.id DESC
+    {$where_sql}
 ");
-$productos = $stmt->fetchAll();
+$stmt_stats->execute($params);
+$stats = $stmt_stats->fetch();
 
 // Función para formatear decimales - máximo 3 decimales, eliminar ceros innecesarios
 function formatDecimal($number, $decimals = 3) {
@@ -232,11 +256,13 @@ function formatPrice($price) {
     </style>
 </head>
 <body>
+<?php require_once __DIR__ . '/../includes/navbar.php'; render_navbar($pdo, 'maestros'); ?>
+
 <div class="container my-4">
     <div class="d-flex justify-content-between align-items-center mb-4">
         <h2 class="page-title">
             <i class="bi bi-bag me-2"></i>Productos
-            <small class="text-muted fs-6">(<?= count($productos) ?> productos)</small>
+            <small class="text-muted fs-6">(<?= $pag['total'] ?> productos)</small>
         </h2>
         <div>
             <button type="button" id="printSelectedBtn" class="btn btn-info" disabled>
@@ -251,28 +277,28 @@ function formatPrice($price) {
     <!-- Estadísticas rápidas -->
     <div class="stats-cards">
         <div class="stat-card">
-            <div class="stat-number"><?= count($productos) ?></div>
+            <div class="stat-number"><?= $stats['total_productos'] ?></div>
             <div class="stat-label">Total Productos</div>
         </div>
         <div class="stat-card">
-            <div class="stat-number"><?= count(array_unique(array_column($productos, 'cliente_id'))) ?></div>
+            <div class="stat-number"><?= $stats['total_clientes'] ?></div>
             <div class="stat-label">Clientes</div>
         </div>
         <div class="stat-card">
-            <div class="stat-number"><?= count(array_filter(array_column($productos, 'categoria_nombre'))) ?></div>
+            <div class="stat-number"><?= $stats['con_categoria'] ?></div>
             <div class="stat-label">Con Categoría</div>
         </div>
         <div class="stat-card">
-            <div class="stat-number"><?= formatPrice(array_sum(array_column($productos, 'precio'))) ?></div>
+            <div class="stat-number"><?= formatPrice($stats['valor_total']) ?></div>
             <div class="stat-label">Valor Total</div>
         </div>
     </div>
 
     <!-- Buscador -->
-    <div class="search-container">
-        <input type="text" id="searchInput" class="form-control search-input" placeholder="Buscar productos por nombre, código, cliente, marca...">
+    <form method="get" class="search-container">
+        <input type="text" id="searchInput" name="q" value="<?= htmlspecialchars($_GET['q'] ?? '') ?>" class="form-control search-input" placeholder="Buscar productos por nombre, código, cliente, marca...">
         <i class="bi bi-search search-icon"></i>
-    </div>
+    </form>
     
     <div class="table-container">
         <div class="table-responsive">
@@ -298,7 +324,7 @@ function formatPrice($price) {
                     </tr>
                 </thead>
                 <tbody>
-                <?php foreach ($productos as $p): ?>
+                <?php foreach ($pag['datos'] as $p): ?>
                     <tr>
                         <td>
                             <input class="form-check-input item-checkbox" type="checkbox" 
@@ -379,7 +405,7 @@ function formatPrice($price) {
                         </td>
                     </tr>
                 <?php endforeach; ?>
-                <?php if (count($productos) === 0): ?>
+                <?php if ($pag['total'] === 0): ?>
                     <tr>
                         <td colspan="14" class="text-center text-muted py-5">
                             <i class="bi bi-inbox display-1 text-muted mb-3"></i>
@@ -391,12 +417,10 @@ function formatPrice($price) {
                 </tbody>
             </table>
         </div>
+        <?php render_paginacion($pag); ?>
     </div>
     
-    <div class="mt-4 d-flex justify-content-between align-items-center">
-        <a href="../public/dashboard.php" class="btn btn-volver">
-            <i class="bi bi-arrow-left-circle me-2"></i> Volver al dashboard
-        </a>
+    <div class="mt-4 d-flex justify-content-end align-items-center">
         <div class="text-muted">
             <small>Última actualización: <?= date('d/m/Y H:i') ?></small>
         </div>

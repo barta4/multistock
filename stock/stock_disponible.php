@@ -4,6 +4,7 @@ header('Cache-Control: no-cache, must-revalidate');
 
 require_once __DIR__.'/../includes/auth.php';
 require_once __DIR__.'/../config/db.php';
+require_once __DIR__.'/../includes/movimientos_helpers.php';
 require_login();
 
 // Verificar que sea una petición AJAX
@@ -21,11 +22,27 @@ $producto_id = isset($_GET['producto_id']) ? intval($_GET['producto_id']) : 0;
 $cliente_id = isset($_GET['cliente_id']) ? intval($_GET['cliente_id']) : 0;
 $lugar_id = isset($_GET['lugar_id']) ? intval($_GET['lugar_id']) : 0;
 
+// Fecha de salida: por defecto hoy. Solo se ofrecen lotes ingresados hasta esa fecha.
+$fecha_error = null;
+$fecha_salida = normalizar_fecha_salida($_GET['fecha_salida'] ?? date('Y-m-d'), $fecha_error);
+
 // Array para guardar toda la información de depuración
 $debug_info = [
     'params_recibidos' => "producto_id=$producto_id, cliente_id=$cliente_id, lugar_id=$lugar_id",
     'pasos' => []
 ];
+
+// Validar fecha
+if ($fecha_salida === null) {
+    http_response_code(400);
+    echo json_encode([
+        'success' => false,
+        'error' => $fecha_error,
+        'stock_disponible' => 0,
+        'debug' => $debug_info
+    ]);
+    exit;
+}
 
 // Validar parámetros
 if ($producto_id <= 0 || $cliente_id <= 0 || $lugar_id <= 0) {
@@ -67,18 +84,20 @@ try {
         exit;
     }
 
-    // Consultar stock físico disponible
+    // Consultar stock físico disponible a la fecha de salida (descontando entregas parciales posteriores)
+    $ep_sql_disp = movimientos_entradas_posteriores_sql('s.id', 'ep');
     $stmt_stock = $pdo->prepare("
         SELECT
-            COALESCE(SUM(cantidad), 0) as stock_total,
+            COALESCE(SUM(GREATEST(0, s.cantidad - COALESCE(({$ep_sql_disp}), 0))), 0) as stock_total,
             COUNT(*) as num_lotes
-        FROM stock
-        WHERE producto_id = ?
-        AND cliente_id = ?
-        AND lugar_id = ?
-        AND cantidad > 0
+        FROM stock s
+        WHERE s.producto_id = ?
+        AND s.cliente_id = ?
+        AND s.lugar_id = ?
+        AND s.cantidad > 0
+        AND s.fecha_ingreso <= ?
     ");
-    $stmt_stock->execute([$producto_id, $cliente_id, $lugar_id]);
+    $stmt_stock->execute([$fecha_salida, $producto_id, $cliente_id, $lugar_id, $fecha_salida]);
     $debug_info['pasos'][] = [
         'paso' => 'Consulta Stock Físico',
         'sql' => $stmt_stock->queryString,
@@ -91,7 +110,8 @@ try {
     $debug_info['resultado_stock_fisico'] = "Físico: $stock_fisico, Lotes: $num_lotes";
 
     // --- PASO 3: Consultar salidas pendientes de aprobación ---
-    // Consultar salidas pendientes de aprobación (estados: pendiente, revisado_operario)
+    // Consultar reservas pendientes con signo real (estados: pendiente, revisado_operario)
+    $signo_rsv = "(CASE WHEN m.tipo='salida' THEN -1 WHEN m.tipo='ajuste' AND m.observaciones LIKE '%(Ajuste -)%' THEN -1 WHEN m.tipo='transferencia' AND (m.observaciones LIKE '%Salida de origen%' OR m.observaciones LIKE '%Traslado Origen%') THEN -1 ELSE 0 END)";
     $stmt_pendientes = $pdo->prepare("
         SELECT COALESCE(SUM(COALESCE(m.cantidad_revisada, m.cantidad)), 0) as salidas_pendientes
         FROM movimientos_stock m
@@ -99,10 +119,11 @@ try {
         WHERE s.producto_id = ?
         AND s.cliente_id = ?
         AND s.lugar_id = ?
-        AND m.tipo = 'salida'
+        AND s.fecha_ingreso <= ?
         AND m.estado IN ('pendiente', 'revisado_operario')
+        AND {$signo_rsv} = -1
     ");
-    $stmt_pendientes->execute([$producto_id, $cliente_id, $lugar_id]);
+    $stmt_pendientes->execute([$producto_id, $cliente_id, $lugar_id, $fecha_salida]);
     $debug_info['pasos'][] = [
         'paso' => 'Consulta Salidas Pendientes',
         'sql' => $stmt_pendientes->queryString,
@@ -117,20 +138,24 @@ try {
     $stock_disponible = $stock_fisico - $salidas_pendientes;
     $debug_info['calculo_final'] = "Disponible = $stock_fisico - $salidas_pendientes = $stock_disponible";
 
-    // --- PASO 5: Obtener detalle de lotes con stock físico > 0 ---
+    // --- PASO 5: Obtener detalle de lotes con stock físico > 0 a la fecha de salida ---
     $stmt_lotes = $pdo->prepare("
-        SELECT id, cantidad, lote, fecha_vencimiento, fecha_ingreso
-        FROM stock 
-        WHERE producto_id = ? 
-        AND cliente_id = ? 
-        AND lugar_id = ? 
-        AND cantidad > 0
+        SELECT s.id,
+               GREATEST(0, s.cantidad - COALESCE(({$ep_sql_disp}), 0)) AS cantidad,
+               s.lote, s.fecha_vencimiento, s.fecha_ingreso
+        FROM stock s
+        WHERE s.producto_id = ? 
+        AND s.cliente_id = ? 
+        AND s.lugar_id = ? 
+        AND s.cantidad > 0
+        AND s.fecha_ingreso <= ?
+        HAVING cantidad > 0
         ORDER BY 
-            CASE WHEN fecha_vencimiento IS NULL THEN 1 ELSE 0 END,
-            fecha_vencimiento ASC,
-            fecha_ingreso ASC
+            CASE WHEN s.fecha_vencimiento IS NULL THEN 1 ELSE 0 END,
+            s.fecha_vencimiento ASC,
+            s.fecha_ingreso ASC
     ");
-    $stmt_lotes->execute([$producto_id, $cliente_id, $lugar_id]);
+    $stmt_lotes->execute([$fecha_salida, $producto_id, $cliente_id, $lugar_id, $fecha_salida]);
     $debug_info['pasos'][] = [
         'paso' => 'Consulta Detalle de Lotes',
         'sql' => $stmt_lotes->queryString,
@@ -148,6 +173,7 @@ try {
         'producto' => $producto_info['descripcion'],
         'unidad' => $producto_info['unidad'] ?? 'unidades',
         'num_lotes' => $num_lotes,
+        'fecha_salida' => $fecha_salida,
         'lotes' => $lotes_detalle,
         'debug' => $debug_info // Incluir la traza de depuración
     ]);

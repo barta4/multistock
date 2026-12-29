@@ -103,11 +103,17 @@ body {
 }
 
 .badge-tipo {
-    border-radius: 15px;
-    padding: 0.25rem 0.6rem;
-    font-size: 0.7rem;
+    border-radius: 999px;
+    padding: 0.2rem 0.55rem;
+    font-size: 0.68rem;
     font-weight: 600;
     text-transform: uppercase;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    line-height: 1.2;
+    white-space: nowrap;
+    vertical-align: middle;
 }
 
 .tipo-entrada { 
@@ -374,4 +380,19 @@ body {
         background: #e9ecef !important;
         color: black !important;
     }
+}
+/* ===== Impresion / PDF ===== */
+.print-only { display: none; }
+@media print {
+    body { background: #fff !important; }
+    .msm-nav, .no-print, .filter-card, .header-card .btn, .btn, .pagination { display: none !important; }
+    .print-only { display: block !important; }
+    .card { box-shadow: none !important; border: 1px solid #ddd !important; }
+    .table-responsive { overflow: visible !important; }
+    .table-modern { font-size: 9px !important; }
+    .table-modern thead { display: table-header-group; }
+    .table-modern tr { break-inside: avoid; page-break-inside: avoid; }
+    .cliente-header { break-after: avoid; page-break-after: avoid; }
+    .cliente-header td { background: #eee !important; color: #000 !important; }
+    a { color: inherit !important; text-decoration: none !important; }
 }

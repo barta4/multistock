@@ -154,7 +154,14 @@ $volumen_entrada = $cantidad_efectiva * $volumen_unitario;
 $volumen_salida = $cantidad_efectiva * $volumen_unitario;
 ```
 
-### 4. Agrupación por Cliente y Producto
+### 4. Cálculo de Costo Total / Valor de la Mercadería
+El costo del movimiento respeta el signo algebraico:
+- **Entradas:** suman valor (`+ ($entrada * $costo_unitario)`)
+- **Salidas:** restan valor (`- ($salida * $costo_unitario)`)
+- **Fórmula de fila:** `costo_total = ($entrada - $salida) * $costo_unitario`
+- **Subtotales y Totales:** suma algebraica neta (refleja el valor real del saldo de mercadería remanente).
+
+### 5. Agrupación por Cliente y Producto
 Los saldos se calculan por combinación única de:
 ```php
 $key = $mov['cliente'] . '|' . $mov['producto_descripcion'];

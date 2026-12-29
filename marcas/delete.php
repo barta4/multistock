@@ -2,17 +2,29 @@
 require_once __DIR__.'/../includes/auth.php';
 require_once __DIR__.'/../config/db.php';
 require_login();
+require_admin();
 
 // Establecer headers de respuesta JSON
 header('Content-Type: application/json; charset=utf-8');
 header('Cache-Control: no-cache, must-revalidate');
 
-// Verificar método POST
+// Verificar mï¿½todo POST
 if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
     http_response_code(405);
     echo json_encode([
         'ok' => false, 
-        'error' => 'Método no permitido. Use POST.'
+        'error' => 'Mï¿½todo no permitido. Use POST.'
+    ]);
+    exit;
+}
+
+// Validar CSRF
+$csrf_token = $_POST['csrf_token'] ?? ($_GET['csrf_token'] ?? '');
+if (!validate_csrf_token($csrf_token)) {
+    http_response_code(403);
+    echo json_encode([
+        'ok' => false, 
+        'error' => 'Token CSRF invÃ¡lido.'
     ]);
     exit;
 }
@@ -23,7 +35,7 @@ if ($id <= 0) {
     http_response_code(400);
     echo json_encode([
         'ok' => false, 
-        'error' => 'ID inválido. Debe ser un número positivo.'
+        'error' => 'ID invï¿½lido. Debe ser un nï¿½mero positivo.'
     ]);
     exit;
 }
@@ -43,7 +55,7 @@ try {
         exit;
     }
     
-    // Verificar si la marca está siendo usada por productos
+    // Verificar si la marca estï¿½ siendo usada por productos
     $stmt = $pdo->prepare("SELECT COUNT(*) FROM productos WHERE marca_id = ?");
     $stmt->execute([$id]);
     $productosCount = $stmt->fetchColumn();
@@ -52,7 +64,7 @@ try {
         http_response_code(409);
         echo json_encode([
             'ok' => false, 
-            'error' => "No se puede eliminar la marca '{$marca['nombre']}' porque está siendo utilizada por {$productosCount} producto(s)."
+            'error' => "No se puede eliminar la marca '{$marca['nombre']}' porque estï¿½ siendo utilizada por {$productosCount} producto(s)."
         ]);
         exit;
     }

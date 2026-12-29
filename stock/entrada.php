@@ -1,12 +1,15 @@
 <?php 
 require_once __DIR__.'/../includes/auth.php';
 require_once __DIR__.'/../config/db.php';
+require_once __DIR__.'/../includes/movimientos_helpers.php';
+require_once __DIR__.'/../includes/lotes_helpers.php';
 require_login();
+require_permission('stock.entrada.crear', $pdo);
+asegurar_esquema_lotes($pdo);
 
 // Obtener cliente_id desde GET si viene de otra página
 $selected_client_id = isset($_GET['cliente_id']) ? intval($_GET['cliente_id']) : (isset($_POST['cliente_id']) ? intval($_POST['cliente_id']) : 0);
 
-$productos = $pdo->query("SELECT id, descripcion, unidad, cliente_id FROM productos ORDER BY descripcion")->fetchAll();
 $clientes  = $pdo->query("SELECT id, razon_social FROM clientes ORDER BY razon_social")->fetchAll();
 $lugares   = $pdo->query("
     SELECT l.id, CONCAT(d.nombre,' - ',l.codigo) as nombre
@@ -15,8 +18,10 @@ $lugares   = $pdo->query("
     ORDER BY d.nombre, l.codigo
 ")->fetchAll();
 
-// Obtener terceros (transportistas / proveedores)
-$terceros = $pdo->query("SELECT id, nombre, apellido FROM terceros ORDER BY nombre")->fetchAll();
+// Obtener terceros (transportistas / proveedores) asociados por cliente
+asegurar_permisos_movimientos($pdo);
+$terceros = $pdo->query("SELECT id, cliente_id, nombre, apellido FROM terceros ORDER BY nombre, apellido")->fetchAll(PDO::FETCH_ASSOC);
+$agencias = $pdo->query("SELECT id, nombre, telefono FROM agencias WHERE activo = 1 ORDER BY nombre")->fetchAll(PDO::FETCH_ASSOC);
 require_once __DIR__.'/../includes/remito_helpers.php';
 
 $error = "";
@@ -28,14 +33,36 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['guardar'])) {
     } else {
         generate_csrf_token();
         $cliente_id = intval($_POST['cliente_id']);
-    $lugar_id = intval($_POST['lugar_id']);
-    $tercero_id_seleccionado = !empty($_POST['tercero_id']) ? $_POST['tercero_id'] : null;
-    $usuario_id = $_SESSION['user_id'];
-    $observaciones = trim($_POST['observaciones'] ?? '');
-    $observaciones_remito = trim($_POST['observaciones_remito'] ?? '');
-    
-    $tercero_id_final = $tercero_id_seleccionado;
-    $numero_remito = generarNumeroRemito($pdo);
+        $lugar_id = intval($_POST['lugar_id']);
+        $tipo_transporte = trim($_POST['tipo_transporte'] ?? 'tercero'); // 'tercero', 'agencia', 'directo'
+        $tercero_id_final = null;
+        $agencia_id_final = null;
+        $numero_guia_final = null;
+
+        if ($tipo_transporte === 'agencia') {
+            $observaciones_remito = trim($_POST['observaciones_remito_agencia'] ?? '');
+            $agencia_id_final = !empty($_POST['agencia_id']) ? intval($_POST['agencia_id']) : null;
+            $numero_guia_final = !empty($_POST['numero_guia']) ? trim($_POST['numero_guia']) : null;
+        } elseif ($tipo_transporte === 'directo') {
+            $observaciones_remito = trim($_POST['observaciones_remito_directo'] ?? '');
+        } else {
+            // Tercero asociado al cliente
+            $observaciones_remito = trim($_POST['observaciones_remito'] ?? '');
+            $tercero_cand = !empty($_POST['tercero_id']) ? trim($_POST['tercero_id']) : null;
+            if ($tercero_cand) {
+                $stmt_val_t = $pdo->prepare("SELECT id FROM terceros WHERE id = ? AND cliente_id = ?");
+                $stmt_val_t->execute([$tercero_cand, $cliente_id]);
+                if ($stmt_val_t->fetch()) {
+                    $tercero_id_final = $tercero_cand;
+                } else {
+                    throw new Exception("El tercero seleccionado no corresponde al cliente elegido.");
+                }
+            }
+        }
+
+        $usuario_id = $_SESSION['user_id'];
+        $observaciones = trim($_POST['observaciones'] ?? '');
+        $doc_cliente_general = trim($_POST['numero_documento_cliente_general'] ?? '');
     
     // Datos de productos (arrays)
     $productos_ids = $_POST['producto_id'] ?? [];
@@ -43,6 +70,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['guardar'])) {
     $cantidades = $_POST['cantidad'] ?? [];
     $fechas_ingreso = $_POST['fecha_ingreso'] ?? [];
     $fechas_venc = $_POST['fecha_vencimiento'] ?? [];
+    $fechas_fab = $_POST['fecha_fabricacion'] ?? [];
     $fechas_proxima_llegada = $_POST['fecha_proxima_llegada'] ?? [];
     $numeros_documento = $_POST['numero_documento_cliente'] ?? [];
 
@@ -52,6 +80,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['guardar'])) {
         $pdo->beginTransaction();
         try {
             $grupo_operacion = date('Ymd_His') . '_' . $usuario_id . '_' . uniqid();
+
+            // Número de remito generado DENTRO de la transacción (con lock)
+            require_once __DIR__.'/../includes/remito_helpers.php';
+            $numero_remito = generarNumeroRemito($pdo);
 
             // --- OPTIMIZACIÓN: VALIDACIÓN MASIVA ---
             // 1. Validar que todos los productos pertenecen al cliente en una sola consulta.
@@ -67,22 +99,52 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['guardar'])) {
             // --- FIN OPTIMIZACIÓN ---
 
             $entradas_registradas = 0;
-            $observaciones_completas = $observaciones . ($observaciones_remito ? ($observaciones ? ' | ' : '') . 'Remito: ' . $observaciones_remito : '');
+            $lotes_en_operacion = [];
+            // Las observaciones internas del movimiento no repiten las condiciones del remito (evita duplicación al imprimir)
+            $observaciones_completas = $observaciones;
             
             for ($i = 0; $i < count($productos_ids); $i++) {
                 $producto_id = intval($productos_ids[$i]);
-                $lote = trim($lotes[$i] ?? '');
-                $cantidad = floatval($cantidades[$i] ?? 0);
+                $lote = lote_normalizar_codigo($lotes[$i] ?? '');
+                $raw_cant = trim(strval($cantidades[$i] ?? ''));
                 $fecha_ingreso = $fechas_ingreso[$i] ?? '';
-                $fecha_vencimiento = (!empty($fechas_venc[$i])) ? $fechas_venc[$i] : null;
+                $fecha_venc_raw = $fechas_venc[$i] ?? null;
+                $fecha_fab_raw = $fechas_fab[$i] ?? null;
                 $fecha_proxima_llegada = (!empty($fechas_proxima_llegada[$i])) ? $fechas_proxima_llegada[$i] : null;
                 $numero_documento_cliente = trim($numeros_documento[$i] ?? '');
+                if ($numero_documento_cliente === '' && $doc_cliente_general !== '') {
+                    $numero_documento_cliente = $doc_cliente_general;
+                }
 
-                if ($producto_id > 0 && $cantidad > 0 && !empty($fecha_ingreso)) {
+                if ($producto_id > 0) {
+                    // Validar estrictamente número entero mayor a cero (sin decimales)
+                    if ($raw_cant === '' || strpos($raw_cant, '.') !== false || strpos($raw_cant, ',') !== false || !ctype_digit($raw_cant) || intval($raw_cant) <= 0) {
+                        throw new Exception("En la fila " . ($i + 1) . ": La cantidad debe ser un número entero mayor a cero (sin decimales). Se recibió '{$raw_cant}'.");
+                    }
+                    if (empty($fecha_ingreso)) {
+                        throw new Exception("En la fila " . ($i + 1) . ": La fecha de ingreso es obligatoria.");
+                    }
+                    if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $fecha_ingreso)) {
+                        throw new Exception("En la fila " . ($i + 1) . ": La fecha de ingreso no es válida.");
+                    }
+                }
+                $cantidad = intval($raw_cant);
+
+                if ($producto_id > 0 && $cantidad > 0) {
                     // Validar que el producto pertenece al cliente
                     if (!isset($productos_validos[$producto_id]) || $productos_validos[$producto_id] != $cliente_id) {
                         throw new Exception("El producto en la fila " . ($i + 1) . " (ID: $producto_id) no existe o no pertenece al cliente seleccionado.");
                     }
+
+                    // Validar fechas de vencimiento/fabricación y consistencia con el maestro de lotes y pendientes
+                    try {
+                        [$fecha_vencimiento, $fecha_fabricacion] = lote_validar_fechas($fecha_venc_raw, $fecha_fab_raw);
+                        lote_validar_en_batch($lotes_en_operacion, $producto_id, $lote, $fecha_vencimiento, $fecha_fabricacion);
+                        $ref_lote = lote_validar_consistencia($pdo, $producto_id, $lote, $fecha_vencimiento, $fecha_fabricacion);
+                    } catch (Exception $e_lote) {
+                        throw new Exception("En la fila " . ($i + 1) . ": " . $e_lote->getMessage());
+                    }
+                    $lote_id_ref = $ref_lote['lote_id'] ?? null;
 
                     // Validar fechas si ambas están presentes
                     if ($fecha_proxima_llegada && $fecha_ingreso) {
@@ -95,16 +157,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['guardar'])) {
                     // El stock se creará/actualizará SOLO cuando se apruebe el movimiento
                     $stmt = $pdo->prepare("
                         INSERT INTO movimientos_stock (
-                            producto_id, cliente_id, lugar_id, tercero_id, lote, 
-                            fecha_ingreso, fecha_vencimiento, fecha_proxima_llegada, numero_documento_cliente,
-                            tipo, cantidad, usuario_id, observaciones, 
+                            producto_id, cliente_id, lugar_id, tercero_id, agencia_id, numero_guia, lote, lote_id,
+                            fecha_ingreso, fecha_vencimiento, fecha_fabricacion, fecha_proxima_llegada, numero_documento_cliente,
+                            fecha, tipo, cantidad, usuario_id, observaciones, 
                             estado, fecha_creacion, grupo_operacion
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'entrada', ?, ?, ?, 'pendiente', NOW(), ?)
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'entrada', ?, ?, ?, 'pendiente', NOW(), ?)
                     ");
                     $stmt->execute([
-                        $producto_id, $cliente_id, $lugar_id, $tercero_id_final, $lote,
-                        $fecha_ingreso, $fecha_vencimiento, $fecha_proxima_llegada, 
+                        $producto_id, $cliente_id, $lugar_id, $tercero_id_final, $agencia_id_final, $numero_guia_final, $lote, $lote_id_ref,
+                        $fecha_ingreso, $fecha_vencimiento, $fecha_fabricacion, $fecha_proxima_llegada, 
                         (!empty($numero_documento_cliente)) ? $numero_documento_cliente : null,
+                        fecha_movimiento_sql($fecha_ingreso),
                         $cantidad, $usuario_id, $observaciones_completas, $grupo_operacion
                     ]);
                     
@@ -115,10 +178,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['guardar'])) {
             // Registrar en la tabla de remitos
             if ($numero_remito) {
                 $stmt_remito = $pdo->prepare("
-                    INSERT INTO remitos (numero_remito, grupo_operacion, tercero_id, fecha_emision, condiciones_entrega, estado) 
-                    VALUES (?, ?, ?, NOW(), ?, 'borrador')
+                    INSERT INTO remitos (numero_remito, grupo_operacion, tercero_id, agencia_id, numero_guia, fecha_emision, condiciones_entrega, estado) 
+                    VALUES (?, ?, ?, ?, ?, NOW(), ?, 'borrador')
                 ");
-                $stmt_remito->execute([$numero_remito, $grupo_operacion, $tercero_id_final, $observaciones_remito ?: '']);
+                $stmt_remito->execute([$numero_remito, $grupo_operacion, $tercero_id_final, $agencia_id_final, $numero_guia_final, $observaciones_remito ?: '']);
             }
 
             $pdo->commit();
@@ -164,6 +227,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['guardar'])) {
     </style>
 </head>
 <body>
+<?php require_once __DIR__ . '/../includes/navbar.php'; render_navbar($pdo, 'operaciones'); ?>
+
     <div class="container">
         <div class="main-card fade-in" style="overflow: visible;">
             <div class="card-header">
@@ -220,39 +285,123 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['guardar'])) {
                         </div>
                     </div>
 
-                    <div class="mb-4">
-                        <label class="form-label fw-semibold">Observaciones</label>
-                        <input type="text" name="observaciones" class="form-control" 
-                               placeholder="Ingrese observaciones adicionales..."
-                               value="<?= isset($_POST['observaciones']) ? htmlspecialchars($_POST['observaciones']) : '' ?>">
+                    <div class="row g-3 mb-4">
+                        <div class="col-md-4">
+                            <label class="form-label fw-semibold">N° Orden / Doc. Cliente</label>
+                            <input type="text" name="numero_documento_cliente_general" class="form-control" maxlength="100"
+                                   placeholder="Ej: OC-1020 / Factura..."
+                                   value="<?= isset($_POST['numero_documento_cliente_general']) ? htmlspecialchars($_POST['numero_documento_cliente_general']) : '' ?>">
+                        </div>
+                        <div class="col-md-8">
+                            <label class="form-label fw-semibold">Observaciones internas de la entrada</label>
+                            <input type="text" name="observaciones" class="form-control" 
+                                   placeholder="Observaciones internas de recepción..."
+                                   value="<?= isset($_POST['observaciones']) ? htmlspecialchars($_POST['observaciones']) : '' ?>">
+                        </div>
                     </div>
 
-                    <!-- Sección de Remito -->
+                    <!-- Sección de Remito y Transporte -->
                     <div class="remito-section">
-                        <h5><i class="bi bi-file-text me-2"></i>Información para Remito / Recepción (Opcional)</h5>
-                        <div class="row g-3">
-                            <div class="col-md-6">
-                                <label class="form-label fw-semibold">Tercero (Transportista / Proveedor)</label>
-                                <select name="tercero_id" id="terceroSelect" class="form-select">
-                                    <option value="">Sin tercero asignado</option>
-                                    <?php foreach($terceros as $t): ?>
-                                        <option value="<?= $t['id'] ?>" <?= (isset($_POST['tercero_id']) && $_POST['tercero_id'] == $t['id']) ? 'selected' : '' ?>>
-                                            <?= htmlspecialchars($t['nombre'] . ' ' . $t['apellido'], ENT_QUOTES, 'UTF-8') ?>
-                                        </option>
-                                    <?php endforeach; ?>
-                                </select>
-                                <small class="text-muted">Si selecciona un tercero, se vinculará a la recepción</small>
-                            </div>
-                            <div class="col-md-6">
-                                <label class="form-label fw-semibold">Observaciones del Remito</label>
-                                <textarea name="observaciones_remito" class="form-control" rows="2" 
-                                          placeholder="Condiciones de recepción, instrucciones especiales..."><?= isset($_POST['observaciones_remito']) ? htmlspecialchars($_POST['observaciones_remito'], ENT_QUOTES, 'UTF-8') : '' ?></textarea>
+                        <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
+                            <h5 class="mb-0"><i class="bi bi-file-text me-2"></i>Información para Remito y Recepción</h5>
+                            <div class="btn-group btn-group-sm" role="group" id="tipoTransporteGroup">
+                                <input type="radio" class="btn-check" name="tipo_transporte" id="tipo_tercero" value="tercero" autocomplete="off" <?= (!isset($_POST['tipo_transporte']) || $_POST['tipo_transporte'] === 'tercero') ? 'checked' : '' ?>>
+                                <label class="btn btn-outline-primary" for="tipo_tercero">
+                                    <i class="bi bi-people me-1"></i> Tercero del Cliente
+                                </label>
+
+                                <input type="radio" class="btn-check" name="tipo_transporte" id="tipo_agencia" value="agencia" autocomplete="off" <?= (isset($_POST['tipo_transporte']) && $_POST['tipo_transporte'] === 'agencia') ? 'checked' : '' ?>>
+                                <label class="btn btn-outline-primary" for="tipo_agencia">
+                                    <i class="bi bi-truck me-1"></i> Agencia de Transporte
+                                </label>
+
+                                <input type="radio" class="btn-check" name="tipo_transporte" id="tipo_directo" value="directo" autocomplete="off" <?= (isset($_POST['tipo_transporte']) && $_POST['tipo_transporte'] === 'directo') ? 'checked' : '' ?>>
+                                <label class="btn btn-outline-primary" for="tipo_directo">
+                                    <i class="bi bi-building me-1"></i> Recepción Directa Cliente
+                                </label>
                             </div>
                         </div>
+
+                        <!-- Bloque dinámico: Tercero del Cliente -->
+                        <div id="panel_tercero" class="tipo-panel" style="<?= (isset($_POST['tipo_transporte']) && $_POST['tipo_transporte'] !== 'tercero') ? 'display: none;' : '' ?>">
+                            <div class="row g-3">
+                                <div class="col-md-6">
+                                    <label class="form-label fw-semibold">
+                                        <i class="bi bi-person-badge text-primary me-1"></i> Tercero Asociado (Transportista / Proveedor)
+                                    </label>
+                                    <select name="tercero_id" id="terceroSelect" class="form-select">
+                                        <option value="">Seleccione un cliente primero...</option>
+                                    </select>
+                                    <small id="terceroHelp" class="text-muted d-block mt-1">
+                                        <i class="bi bi-info-circle me-1"></i>
+                                        Solo se listan los terceros asociados al cliente seleccionado.
+                                    </small>
+                                </div>
+                                <div class="col-md-6">
+                                    <label class="form-label fw-semibold">Observaciones del Remito</label>
+                                    <textarea name="observaciones_remito" class="form-control" rows="2" 
+                                              placeholder="Condiciones de recepción, instrucciones especiales..."><?= isset($_POST['observaciones_remito']) ? htmlspecialchars($_POST['observaciones_remito'], ENT_QUOTES, 'UTF-8') : '' ?></textarea>
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- Bloque dinámico: Agencia de Transporte Global -->
+                        <div id="panel_agencia" class="tipo-panel" style="<?= (!isset($_POST['tipo_transporte']) || $_POST['tipo_transporte'] !== 'agencia') ? 'display: none;' : '' ?>">
+                            <div class="row g-3">
+                                <div class="col-md-4">
+                                    <label class="form-label fw-semibold">
+                                        <i class="bi bi-truck text-primary me-1"></i> Agencia de Transporte (Global)
+                                    </label>
+                                    <select name="agencia_id" id="agenciaSelect" class="form-select">
+                                        <option value="">Seleccione una agencia de carga...</option>
+                                        <?php foreach($agencias as $ag): ?>
+                                            <option value="<?= $ag['id'] ?>" <?= (isset($_POST['agencia_id']) && $_POST['agencia_id'] == $ag['id']) ? 'selected' : '' ?>>
+                                                <?= htmlspecialchars($ag['nombre'], ENT_QUOTES, 'UTF-8') ?><?= !empty($ag['telefono']) ? ' (' . htmlspecialchars($ag['telefono'], ENT_QUOTES, 'UTF-8') . ')' : '' ?>
+                                            </option>
+                                        <?php endforeach; ?>
+                                    </select>
+                                    <small class="text-muted d-block mt-1">
+                                        Flete o encomienda nacional. <a href="../agencias/list.php" target="_blank" class="text-decoration-none"><i class="bi bi-gear"></i> Gestionar</a>
+                                    </small>
+                                </div>
+                                <div class="col-md-3">
+                                    <label class="form-label fw-semibold">
+                                        <i class="bi bi-upc-scan text-primary me-1"></i> N° de Guía / Remito Agencia
+                                    </label>
+                                    <input type="text" name="numero_guia" id="numeroGuiaInput" class="form-control" 
+                                           placeholder="Ej: 12345678 o código tracking" 
+                                           value="<?= isset($_POST['numero_guia']) ? htmlspecialchars($_POST['numero_guia'], ENT_QUOTES, 'UTF-8') : '' ?>">
+                                    <small class="text-muted d-block mt-1">Se incluirá en el remito de recepción.</small>
+                                </div>
+                                <div class="col-md-5">
+                                    <label class="form-label fw-semibold">Observaciones del Remito</label>
+                                    <textarea name="observaciones_remito_agencia" class="form-control" rows="2" 
+                                              placeholder="Observaciones de recepción de la agencia..."><?= isset($_POST['observaciones_remito_agencia']) ? htmlspecialchars($_POST['observaciones_remito_agencia'], ENT_QUOTES, 'UTF-8') : '' ?></textarea>
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- Bloque dinámico: Entrega Directa Cliente -->
+                        <div id="panel_directo" class="tipo-panel" style="<?= (!isset($_POST['tipo_transporte']) || $_POST['tipo_transporte'] !== 'directo') ? 'display: none;' : '' ?>">
+                            <div class="row g-3">
+                                <div class="col-md-12">
+                                    <div class="alert alert-light border py-2 mb-2 d-flex align-items-center">
+                                        <i class="bi bi-info-circle text-primary me-2 fs-5"></i>
+                                        <div>
+                                            La mercadería ingresa directamente a nombre del <strong>Cliente</strong> seleccionado, sin transporte intermedio ni tercero.
+                                        </div>
+                                    </div>
+                                    <label class="form-label fw-semibold">Observaciones del Remito</label>
+                                    <textarea name="observaciones_remito_directo" class="form-control" rows="2" 
+                                              placeholder="Condiciones de recepción directa..."><?= isset($_POST['observaciones_remito_directo']) ? htmlspecialchars($_POST['observaciones_remito_directo'], ENT_QUOTES, 'UTF-8') : '' ?></textarea>
+                                </div>
+                            </div>
+                        </div>
+
                         <div class="mt-2">
-                            <small class="text-info">
+                            <small class="text-info d-flex align-items-center">
                                 <i class="bi bi-info-circle me-1"></i>
-                                Se generará automáticamente un número de remito de recepción. Formato: R000001, R000002, etc.
+                                Se generará automáticamente un número de remito de recepción correlativo (Formato: R000001, etc.).
                             </small>
                         </div>
                     </div>
@@ -279,6 +428,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['guardar'])) {
                                         <th style="min-width: 90px;">Cantidad</th>
                                         <th style="min-width: 130px;">F. Ingreso *</th>
                                         <th style="min-width: 130px;">F. Vencimiento</th>
+                                        <th style="min-width: 130px;">F. Fabricación</th>
                                         <th style="min-width: 140px;">F. Próx. Llegada</th>
                                         <th style="min-width: 120px;">Nº Doc. Cliente</th>
                                         <th style="min-width: 80px; text-align: center;">Acción</th>
@@ -300,13 +450,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['guardar'])) {
                                             </div>
                                         </td>
                                         <td>
-                                            <input type="text" name="lote[]" class="form-control" 
-                                                   placeholder="Lote" title="Código de lote del producto"
+                                            <input type="text" name="lote[]" class="form-control lote-input" 
+                                                   list="datalist_lotes_0"
+                                                   placeholder="Lote (elegir o escribir)" title="Seleccione un lote existente o escriba uno nuevo"
                                                    onchange="checkLote(this)">
+                                            <datalist id="datalist_lotes_0" class="lote-datalist"></datalist>
                                         </td>
                                         <td>
-                                            <input type="number" step="0.001" name="cantidad[]" class="form-control" 
-                                                   required placeholder="0" title="Cantidad a ingresar">
+                                            <input type="number" step="1" min="1" name="cantidad[]" class="form-control" 
+                                                   required placeholder="1" title="Cantidad entera a ingresar (sin decimales)"
+                                                   onkeydown="if(event.key === '.' || event.key === ',' || event.key === 'e' || event.key === 'E' || event.key === '-' || event.key === '+') event.preventDefault();"
+                                                   oninput="this.value = this.value.replace(/[^0-9]/g, '');">
                                         </td>
                                         <td>
                                             <input type="date" name="fecha_ingreso[]" class="form-control" 
@@ -315,6 +469,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['guardar'])) {
                                         <td>
                                             <input type="date" name="fecha_vencimiento[]" class="form-control" 
                                                    title="Fecha de vencimiento (opcional)">
+                                        </td>
+                                        <td>
+                                            <input type="date" name="fecha_fabricacion[]" class="form-control" 
+                                                   title="Fecha de fabricación (opcional)">
                                         </td>
                                         <td>
                                             <input type="date" name="fecha_proxima_llegada[]" class="form-control" 
@@ -391,6 +549,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['guardar'])) {
                     <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Close"></button>
                 </div>
                 <form id="quickProductForm">
+                    <input type="hidden" name="csrf_token" value="<?= generate_csrf_token(); ?>">
                     <div class="modal-body p-4">
                         <div id="quickProductAlert" class="alert alert-danger d-none"></div>
                         <div class="row g-3">
@@ -439,14 +598,86 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['guardar'])) {
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"></script>
     <script>
         // --- INICIO SCRIPT MEJORADO ---
-        const productos = <?= json_encode($productos, JSON_UNESCAPED_UNICODE) ?>;
         const clientes = <?= json_encode($clientes, JSON_UNESCAPED_UNICODE) ?>;
+        const todosTerceros = <?= json_encode($terceros, JSON_UNESCAPED_UNICODE) ?>;
+        const agencias = <?= json_encode($agencias, JSON_UNESCAPED_UNICODE) ?>;
         let filteredProducts = [];
 
         // Referencias a elementos
         const clienteSearchInput = document.getElementById('clienteSearchInput');
         const clienteIdInput = document.getElementById('clienteIdInput');
         const lugarSelect = document.getElementById('lugarSelect');
+
+        // Función para actualizar terceros asociados al cliente
+        function actualizarTercerosPorCliente(clienteId, preselectedId = null) {
+            const select = document.getElementById('terceroSelect');
+            const help = document.getElementById('terceroHelp');
+            if (!select) return;
+
+            select.innerHTML = '';
+
+            if (!clienteId) {
+                select.innerHTML = '<option value="">Seleccione un cliente primero...</option>';
+                if (help) help.innerHTML = '<i class="bi bi-info-circle me-1"></i>Seleccione un cliente para ver sus terceros asociados.';
+                return;
+            }
+
+            const filtrados = todosTerceros.filter(t => String(t.cliente_id) === String(clienteId));
+
+            if (filtrados.length === 0) {
+                const opt = document.createElement('option');
+                opt.value = '';
+                opt.textContent = '(Sin terceros registrados para este cliente)';
+                select.appendChild(opt);
+                if (help) {
+                    help.innerHTML = '<span class="text-warning"><i class="bi bi-exclamation-triangle me-1"></i>Este cliente no tiene terceros asociados. Puede crearlos en <a href="../terceros/add.php" target="_blank" class="fw-semibold">Terceros</a> o elegir <a href="#" id="linkCambiarAgenciaEntrada" class="fw-semibold">Agencia de Transporte</a>.</span>';
+                    const linkAg = document.getElementById('linkCambiarAgenciaEntrada');
+                    if (linkAg) {
+                        linkAg.onclick = (e) => {
+                            e.preventDefault();
+                            const rAg = document.getElementById('tipo_agencia');
+                            if (rAg) { rAg.checked = true; rAg.dispatchEvent(new Event('change')); }
+                        };
+                    }
+                }
+            } else {
+                const optDefault = document.createElement('option');
+                optDefault.value = '';
+                optDefault.textContent = 'Seleccione un tercero (' + filtrados.length + ' disponible' + (filtrados.length > 1 ? 's' : '') + ')...';
+                select.appendChild(optDefault);
+
+                filtrados.forEach(t => {
+                    const opt = document.createElement('option');
+                    opt.value = t.id;
+                    opt.textContent = `${t.nombre} ${t.apellido}`;
+                    if (preselectedId && String(preselectedId) === String(t.id)) {
+                        opt.selected = true;
+                    }
+                    select.appendChild(opt);
+                });
+
+                if (help) {
+                    help.innerHTML = `<i class="bi bi-check-circle text-success me-1"></i>Mostrando ${filtrados.length} tercero(s) exclusivos de este cliente.`;
+                }
+            }
+        }
+
+        // Control de visibilidad de paneles de transporte (Tercero / Agencia / Directo)
+        function syncPanelesTransporte() {
+            const checkedRadio = document.querySelector('input[name="tipo_transporte"]:checked');
+            const tipo = checkedRadio ? checkedRadio.value : 'tercero';
+            const panelTercero = document.getElementById('panel_tercero');
+            const panelAgencia = document.getElementById('panel_agencia');
+            const panelDirecto = document.getElementById('panel_directo');
+
+            if (panelTercero) panelTercero.style.display = (tipo === 'tercero') ? 'block' : 'none';
+            if (panelAgencia) panelAgencia.style.display = (tipo === 'agencia') ? 'block' : 'none';
+            if (panelDirecto) panelDirecto.style.display = (tipo === 'directo') ? 'block' : 'none';
+        }
+
+        document.querySelectorAll('input[name="tipo_transporte"]').forEach(radio => {
+            radio.addEventListener('change', syncPanelesTransporte);
+        });
 
         // --- BÚSQUEDA DE CLIENTES ---
         function searchClient(input) {
@@ -483,10 +714,27 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['guardar'])) {
             clienteIdInput.value = cliente.id;
             document.getElementById('clienteSearchDropdown').classList.remove('visible');
             filterProductsByClient(cliente.id, isDifferentClient);
+            actualizarTercerosPorCliente(cliente.id);
             saveDraft();
         }
 
-        // --- BÚSQUEDA DE PRODUCTOS (similar a salida.php) ---
+        // --- BÚSQUEDA DE PRODUCTOS VÍA AJAX (stock/buscar_productos.php) ---
+        function buscarProductosServidor(input, termino) {
+            const clienteId = clienteIdInput.value;
+            if (!clienteId || input.readOnly) return;
+
+            if (input._searchAbort) input._searchAbort.abort();
+            const controller = new AbortController();
+            input._searchAbort = controller;
+
+            fetch(`buscar_productos.php?cliente_id=${encodeURIComponent(clienteId)}&q=${encodeURIComponent(termino)}`, { signal: controller.signal })
+                .then(res => res.json())
+                .then(rows => showSearchResults(input, rows || []))
+                .catch(err => {
+                    if (err.name !== 'AbortError') console.error('Error al buscar productos:', err);
+                });
+        }
+
         function filterProductsByClient(clienteId, clearSelections = false) {
             if (!clienteId) {
                 filteredProducts = [];
@@ -494,12 +742,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['guardar'])) {
                 if (clearSelections) clearAllProductSelections();
                 return;
             }
-            filteredProducts = productos.filter(p => p.cliente_id == clienteId);
-            if (filteredProducts.length === 0) {
-                updateAllProductInputs(false, 'Cliente sin productos');
-            } else {
-                updateAllProductInputs(true, 'Buscar producto...');
-            }
+            fetch(`buscar_productos.php?cliente_id=${encodeURIComponent(clienteId)}&limit=1`)
+                .then(res => res.json())
+                .then(rows => {
+                    if (!rows || rows.length === 0) {
+                        updateAllProductInputs(false, 'Cliente sin productos');
+                    } else {
+                        updateAllProductInputs(true, 'Buscar producto...');
+                    }
+                })
+                .catch(() => updateAllProductInputs(true, 'Buscar producto...'));
             if (clearSelections) {
                 clearAllProductSelections();
             }
@@ -525,30 +777,32 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['guardar'])) {
                 row.querySelector('input[name="producto_id[]"]').value = '';
                 row.querySelector('input[name="lote[]"]').value = '';
                 row.querySelector('input[name="cantidad[]"]').value = '';
-                row.querySelector('input[name="fecha_vencimiento[]"]').value = '';
-                row.querySelector('input[name="fecha_vencimiento[]"]').readOnly = false;
+                const vencInp = row.querySelector('input[name="fecha_vencimiento[]"]');
+                if (vencInp) { vencInp.value = ''; vencInp.readOnly = false; vencInp.style.backgroundColor = ''; }
+                const fabInp = row.querySelector('input[name="fecha_fabricacion[]"]');
+                if (fabInp) { fabInp.value = ''; fabInp.readOnly = false; fabInp.style.backgroundColor = ''; }
             });
         }
 
         function handleProductClick(input) {
             if (input.readOnly) return;
-            showSearchResults(input, filteredProducts);
+            buscarProductosServidor(input, '');
         }
 
         function handleProductFocus(input) {
             if (input.readOnly) { input.blur(); return; }
             if (!input.value) {
-                showSearchResults(input, filteredProducts);
+                buscarProductosServidor(input, '');
             }
         }
 
         function searchProduct(input) {
             if (input.readOnly) return;
-            const searchTerm = input.value.toLowerCase().trim();
-            const matches = searchTerm.length >= 2
-                ? filteredProducts.filter(p => p.descripcion.toLowerCase().includes(searchTerm))
-                : filteredProducts;
-            showSearchResults(input, matches);
+            clearTimeout(input._searchTimer);
+            input._searchTimer = setTimeout(() => {
+                if (document.activeElement !== input) return;
+                buscarProductosServidor(input, input.value.trim());
+            }, 200);
         }
 
         function showSearchResults(input, matches) {
@@ -557,7 +811,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['guardar'])) {
             if (matches.length === 0) {
                 dropdown.innerHTML = '<div class="dropdown-message">Sin productos</div>';
             } else {
-                matches.forEach(producto => {
+                const limite = 50;
+                matches.slice(0, limite).forEach(producto => {
                     const item = document.createElement('div');
                     item.className = 'dropdown-item';
                     const unidad = producto.unidad ? ` <span class="badge bg-light text-dark border ms-1">${producto.unidad}</span>` : '';
@@ -568,6 +823,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['guardar'])) {
                     };
                     dropdown.appendChild(item);
                 });
+                if (matches.length > limite) {
+                    const more = document.createElement('div');
+                    more.className = 'dropdown-message';
+                    more.textContent = `... y ${matches.length - limite} más. Escriba para refinar la búsqueda.`;
+                    dropdown.appendChild(more);
+                }
             }
             dropdown.classList.add('visible');
         }
@@ -577,49 +838,109 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['guardar'])) {
             if (dropdown) dropdown.classList.remove('visible');
         }
 
+        let loteDatalistSeq = 1;
+        function cargarLotesExistentes(row, productoId) {
+            const datalist = row.querySelector('.lote-datalist');
+            const loteInput = row.querySelector('input[name="lote[]"]');
+            if (!datalist || !loteInput) return;
+            if (!datalist.id) {
+                datalist.id = 'datalist_lotes_' + (loteDatalistSeq++);
+                loteInput.setAttribute('list', datalist.id);
+            }
+            datalist.innerHTML = '';
+            if (!productoId) return;
+
+            fetch(`../api/lote_info.php?action=listar&producto_id=${encodeURIComponent(productoId)}`)
+                .then(res => res.json())
+                .then(data => {
+                    if (!data.success || !Array.isArray(data.lotes)) return;
+                    datalist.innerHTML = '';
+                    data.lotes.forEach(item => {
+                        const opt = document.createElement('option');
+                        opt.value = item.codigo;
+                        const vtoTxt = item.fecha_vencimiento
+                            ? 'Vto: ' + new Date(item.fecha_vencimiento + 'T00:00:00').toLocaleDateString()
+                            : 'Sin vencimiento';
+                        opt.label = `${item.codigo} (${vtoTxt})`;
+                        datalist.appendChild(opt);
+                    });
+                    if (data.lotes.length > 0) {
+                        loteInput.placeholder = `Elegir (${data.lotes.length}) o nuevo...`;
+                    } else {
+                        loteInput.placeholder = 'Nuevo lote...';
+                    }
+                })
+                .catch(() => {});
+        }
+
         function selectProduct(input, producto) {
             input.value = producto.descripcion;
             input.parentNode.querySelector('input[name="producto_id[]"]').value = producto.id;
             hideSearchResults(input);
-            // Opcional: enfocar siguiente campo
+            // Precargar lista desplegable de lotes existentes y obligatoriedad de lote/vencimiento
             const row = input.closest('tr');
             if (row) {
                 const loteInput = row.querySelector('input[name="lote[]"]');
+                const vencInput = row.querySelector('input[name="fecha_vencimiento[]"]');
+                if (loteInput) {
+                    loteInput.required = Number(producto.controla_lote || 0) === 1;
+                }
+                if (vencInput) {
+                    vencInput.required = Number(producto.controla_vencimiento || 0) === 1;
+                }
+                cargarLotesExistentes(row, producto.id);
                 if (loteInput && !loteInput.value) {
                     loteInput.focus();
+                } else if (loteInput && loteInput.value.trim()) {
+                    checkLote(loteInput);
                 }
             }
             saveDraft();
         }
 
-        // --- VALIDACIÓN DE LOTE (NUEVO) ---
+        // --- VALIDACIÓN DE LOTE (MAESTRO INMUTABLE) ---
         function checkLote(loteInput) {
             const lote = loteInput.value.trim();
             const row = loteInput.closest('tr');
             const productoId = row.querySelector('input[name="producto_id[]"]').value;
             const fechaVencInput = row.querySelector('input[name="fecha_vencimiento[]"]');
-            const lugarId = lugarSelect.value;
+            const fechaFabInput = row.querySelector('input[name="fecha_fabricacion[]"]');
 
             // Limpiar estado anterior
-            fechaVencInput.readOnly = false;
-            fechaVencInput.style.backgroundColor = '';
+            if (fechaVencInput) {
+                fechaVencInput.readOnly = false;
+                fechaVencInput.style.backgroundColor = '';
+            }
+            if (fechaFabInput) {
+                fechaFabInput.readOnly = false;
+                fechaFabInput.style.backgroundColor = '';
+            }
             loteInput.classList.remove('is-valid', 'is-invalid');
 
-            if (!lote || !productoId || !lugarId) return;
+            if (!lote || !productoId) return;
 
-            // Llamada AJAX para verificar si el lote existe
-            fetch(`../api/lote_info.php?producto_id=${productoId}&lote=${encodeURIComponent(lote)}&lugar_id=${lugarId}`)
+            // Llamada AJAX para verificar si el lote existe en maestro o recepciones pendientes
+            fetch(`../api/lote_info.php?producto_id=${encodeURIComponent(productoId)}&lote=${encodeURIComponent(lote)}`)
                 .then(response => response.json())
                 .then(data => {
                     if (data.success && data.lote_existente) {
-                        // Lote existe: precargar fecha y bloquear
+                        // Lote existe: precargar y bloquear ambas fechas (vencimiento y fabricación)
                         loteInput.classList.add('is-valid');
-                        if (data.fecha_vencimiento) {
-                            fechaVencInput.value = data.fecha_vencimiento;
+                        if (fechaVencInput) {
+                            fechaVencInput.value = data.fecha_vencimiento || '';
                             fechaVencInput.readOnly = true;
                             fechaVencInput.style.backgroundColor = '#e9ecef';
-                            showAlert(`Agregando a lote existente. Vence: ${new Date(data.fecha_vencimiento + 'T00:00:00').toLocaleDateString()}`, 'info');
+                            fechaVencInput.title = 'Lote existente: la fecha de vencimiento es inmutable';
                         }
+                        if (fechaFabInput) {
+                            fechaFabInput.value = data.fecha_fabricacion || '';
+                            fechaFabInput.readOnly = true;
+                            fechaFabInput.style.backgroundColor = '#e9ecef';
+                            fechaFabInput.title = 'Lote existente: la fecha de fabricación es inmutable';
+                        }
+                        const vencTxt = data.fecha_vencimiento ? new Date(data.fecha_vencimiento + 'T00:00:00').toLocaleDateString() : 'sin vencimiento';
+                        const fabTxt = data.fecha_fabricacion ? `, Fabricación: ${new Date(data.fecha_fabricacion + 'T00:00:00').toLocaleDateString()}` : '';
+                        showAlert(`Lote existente (${data.origen || 'maestro'}). Vencimiento bloqueado: ${vencTxt}${fabTxt}`, 'info');
                     } else {
                         // Lote no existe: es un lote nuevo
                         loteInput.classList.add('is-invalid');
@@ -646,6 +967,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['guardar'])) {
             });
 
             const searchInput = newRow.querySelector('.search-input');
+            const newDatalist = newRow.querySelector('.lote-datalist');
+            const newLoteInput = newRow.querySelector('input[name="lote[]"]');
+            if (newDatalist && newLoteInput) {
+                const dlId = 'datalist_lotes_' + (loteDatalistSeq++);
+                newDatalist.id = dlId;
+                newDatalist.innerHTML = '';
+                newLoteInput.setAttribute('list', dlId);
+                newLoteInput.required = false;
+                newLoteInput.placeholder = 'Lote (elegir o escribir)';
+            }
+            const newVencInput = newRow.querySelector('input[name="fecha_vencimiento[]"]');
+            if (newVencInput) newVencInput.required = false;
             const isClientSelected = clienteIdInput.value > 0;
             searchInput.readOnly = !isClientSelected;
             searchInput.placeholder = isClientSelected ? 'Buscar producto...' : 'Seleccione cliente primero...';
@@ -709,26 +1042,54 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['guardar'])) {
 
         // Validación del formulario antes de enviar
         stockForm.addEventListener('submit', function(e) {
-            let hasValidRow = false;
+            let validRowCount = 0;
             const rows = document.querySelectorAll('#tabla_productos tbody tr');
-            for (const row of rows) {
+            for (let idx = 0; idx < rows.length; idx++) {
+                const row = rows[idx];
                 const productoId = row.querySelector('input[name="producto_id[]"]').value;
-                const cantidad = parseFloat(row.querySelector('input[name="cantidad[]"]').value);
+                const cantInput = row.querySelector('input[name="cantidad[]"]');
+                const cantVal = cantInput ? cantInput.value.trim() : '';
                 const fechaIngreso = row.querySelector('input[name="fecha_ingreso[]"]').value;
 
-                if (productoId && cantidad > 0 && fechaIngreso) {
-                    hasValidRow = true;
-                    break;
+                if (productoId || cantVal) {
+                    const cantNum = Number(cantVal);
+                    if (!cantVal || isNaN(cantNum) || !Number.isInteger(cantNum) || cantNum <= 0 || cantVal.includes('.') || cantVal.includes(',')) {
+                        e.preventDefault();
+                        showAlert('En la fila ' + (idx + 1) + ': La cantidad debe ser un número entero mayor a cero (sin decimales).', 'danger');
+                        if (cantInput) {
+                            cantInput.focus();
+                            cantInput.style.borderColor = '#dc3545';
+                        }
+                        return false;
+                    }
+                }
+
+                if (productoId && cantVal && Number(cantVal) > 0 && fechaIngreso) {
+                    validRowCount++;
                 }
             }
 
-            if (!hasValidRow) {
+            if (validRowCount === 0) {
                 e.preventDefault();
                 showAlert('Debe agregar al menos un producto con cantidad y fecha de ingreso válidas.', 'danger');
                 return false;
             }
-            // Limpiar borrador al guardar exitosamente
-            clearDraft();
+
+            const clienteNombre = clienteSearchInput.value.trim() || '(sin cliente)';
+            if (!confirm('¿Confirma el registro de esta entrada?\n\nCliente: ' + clienteNombre + '\nProductos: ' + validRowCount + '\n\nRevise que los datos estén completos antes de continuar.')) {
+                e.preventDefault();
+                showAlert('Registro cancelado. Puede seguir revisando o editando la carga.', 'info');
+                return false;
+            }
+        });
+
+        stockForm.addEventListener('keydown', function(e) {
+            if (e.key === 'Enter') {
+                const target = e.target;
+                if (target && target.tagName === 'INPUT' && target.type !== 'submit' && target.type !== 'button') {
+                    e.preventDefault();
+                }
+            }
         });
 
         // --- FUNCIONALIDAD ALTA RÁPIDA DE PRODUCTO (AJAX) ---
@@ -764,8 +1125,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['guardar'])) {
 
                 if (data.success) {
                     const newProd = data.product;
-                    productos.push(newProd);
-                    
+
                     // Si el cliente seleccionado coincide con el del producto nuevo
                     if (clienteIdInput.value == newProd.cliente_id) {
                         // Actualizar lista disponible sin borrar lo cargado
@@ -830,30 +1190,38 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['guardar'])) {
         });
 
         // --- SISTEMA DE AUTOGUARDADO DE BORRADOR (LOCALSTORAGE) ---
-        const DRAFT_KEY = 'entrada_stock_draft';
+        const CURRENT_USER_ID = <?= (int)($_SESSION['user_id'] ?? 0) ?>;
+        const DRAFT_KEY = 'entrada_stock_draft_u' + CURRENT_USER_ID;
 
         function saveDraft() {
             const rows = [];
             document.querySelectorAll('#tabla_productos tbody tr').forEach(r => {
                 rows.push({
-                    producto_id: r.querySelector('input[name="producto_id[]"]').value,
-                    producto_text: r.querySelector('.search-input').value,
-                    lote: r.querySelector('input[name="lote[]"]').value,
-                    cantidad: r.querySelector('input[name="cantidad[]"]').value,
-                    fecha_ingreso: r.querySelector('input[name="fecha_ingreso[]"]').value,
-                    fecha_vencimiento: r.querySelector('input[name="fecha_vencimiento[]"]').value,
-                    fecha_proxima_llegada: r.querySelector('input[name="fecha_proxima_llegada[]"]').value,
-                    numero_documento_cliente: r.querySelector('input[name="numero_documento_cliente[]"]').value
+                    producto_id: r.querySelector('input[name="producto_id[]"]')?.value || '',
+                    producto_text: r.querySelector('.search-input')?.value || '',
+                    lote: r.querySelector('input[name="lote[]"]')?.value || '',
+                    cantidad: r.querySelector('input[name="cantidad[]"]')?.value || '',
+                    fecha_ingreso: r.querySelector('input[name="fecha_ingreso[]"]')?.value || '',
+                    fecha_vencimiento: r.querySelector('input[name="fecha_vencimiento[]"]')?.value || '',
+                    fecha_fabricacion: r.querySelector('input[name="fecha_fabricacion[]"]')?.value || '',
+                    fecha_proxima_llegada: r.querySelector('input[name="fecha_proxima_llegada[]"]')?.value || '',
+                    numero_documento_cliente: r.querySelector('input[name="numero_documento_cliente[]"]')?.value || ''
                 });
             });
 
+            const checkedRadio = document.querySelector('input[name="tipo_transporte"]:checked');
             const draftData = {
                 cliente_id: clienteIdInput.value,
                 cliente_text: clienteSearchInput.value,
                 lugar_id: lugarSelect.value,
-                observaciones: document.querySelector('input[name="observaciones"]').value,
-                tercero_id: document.getElementById('terceroSelect').value,
-                observaciones_remito: document.querySelector('textarea[name="observaciones_remito"]').value,
+                tipo_transporte: checkedRadio ? checkedRadio.value : 'tercero',
+                observaciones: document.querySelector('input[name="observaciones"]')?.value || '',
+                tercero_id: document.getElementById('terceroSelect')?.value || '',
+                agencia_id: document.getElementById('agenciaSelect')?.value || '',
+                numero_guia: document.getElementById('numeroGuiaInput')?.value || '',
+                observaciones_remito: document.querySelector('textarea[name="observaciones_remito"]')?.value || '',
+                observaciones_remito_agencia: document.querySelector('textarea[name="observaciones_remito_agencia"]')?.value || '',
+                observaciones_remito_directo: document.querySelector('textarea[name="observaciones_remito_directo"]')?.value || '',
                 rows: rows
             };
 
@@ -862,10 +1230,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['guardar'])) {
 
         function clearDraft() {
             localStorage.removeItem(DRAFT_KEY);
+            localStorage.removeItem('entrada_stock_draft');
         }
 
         function checkAndPromptDraft() {
-            const rawDraft = localStorage.getItem(DRAFT_KEY);
+            const rawDraft = localStorage.getItem(DRAFT_KEY) || localStorage.getItem('entrada_stock_draft');
             if (!rawDraft) return;
 
             try {
@@ -911,36 +1280,118 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['guardar'])) {
                 clienteIdInput.value = draft.cliente_id;
                 clienteSearchInput.value = draft.cliente_text || '';
                 filterProductsByClient(draft.cliente_id);
+                actualizarTercerosPorCliente(draft.cliente_id, draft.tercero_id || null);
+            }
+            if (draft.tipo_transporte) {
+                const r = document.querySelector(`input[name="tipo_transporte"][value="${draft.tipo_transporte}"]`);
+                if (r) {
+                    r.checked = true;
+                    syncPanelesTransporte();
+                }
             }
             if (draft.lugar_id) lugarSelect.value = draft.lugar_id;
             if (draft.observaciones) document.querySelector('input[name="observaciones"]').value = draft.observaciones;
-            if (draft.tercero_id) document.getElementById('terceroSelect').value = draft.tercero_id;
+            if (draft.agencia_id && document.getElementById('agenciaSelect')) document.getElementById('agenciaSelect').value = draft.agencia_id;
+            if (draft.numero_guia && document.getElementById('numeroGuiaInput')) document.getElementById('numeroGuiaInput').value = draft.numero_guia;
             if (draft.observaciones_remito) document.querySelector('textarea[name="observaciones_remito"]').value = draft.observaciones_remito;
+            if (draft.observaciones_remito_agencia && document.querySelector('textarea[name="observaciones_remito_agencia"]')) document.querySelector('textarea[name="observaciones_remito_agencia"]').value = draft.observaciones_remito_agencia;
+            if (draft.observaciones_remito_directo && document.querySelector('textarea[name="observaciones_remito_directo"]')) document.querySelector('textarea[name="observaciones_remito_directo"]').value = draft.observaciones_remito_directo;
 
             if (draft.rows && draft.rows.length > 0) {
                 const tbody = document.querySelector('#tabla_productos tbody');
-                tbody.innerHTML = ''; // Limpiar filas por defecto
+                if (tbody && tbody.rows.length > 0) {
+                    while (tbody.rows.length > 1) tbody.deleteRow(1);
+                    const initialRow = tbody.rows[0];
 
-                draft.rows.forEach(r => {
-                    document.getElementById('addRowBtn').click();
-                    const lastRow = tbody.lastElementChild;
-                    if (r.producto_id) {
-                        lastRow.querySelector('input[name="producto_id[]"]').value = r.producto_id;
-                        lastRow.querySelector('.search-input').value = r.producto_text || '';
+                    draft.rows.forEach(r => {
+                        document.getElementById('addRowBtn').click();
+                        const lastRow = tbody.lastElementChild;
+                        if (r.producto_id) {
+                            lastRow.querySelector('input[name="producto_id[]"]').value = r.producto_id;
+                            lastRow.querySelector('.search-input').value = r.producto_text || '';
+                        }
+                        if (r.lote) lastRow.querySelector('input[name="lote[]"]').value = r.lote;
+                        if (r.cantidad) lastRow.querySelector('input[name="cantidad[]"]').value = r.cantidad;
+                        if (r.fecha_ingreso) lastRow.querySelector('input[name="fecha_ingreso[]"]').value = r.fecha_ingreso;
+                        if (r.fecha_vencimiento) lastRow.querySelector('input[name="fecha_vencimiento[]"]').value = r.fecha_vencimiento;
+                        if (r.fecha_fabricacion && lastRow.querySelector('input[name="fecha_fabricacion[]"]')) lastRow.querySelector('input[name="fecha_fabricacion[]"]').value = r.fecha_fabricacion;
+                        if (r.fecha_proxima_llegada) lastRow.querySelector('input[name="fecha_proxima_llegada[]"]').value = r.fecha_proxima_llegada;
+                        if (r.numero_documento_cliente) lastRow.querySelector('input[name="numero_documento_cliente[]"]').value = r.numero_documento_cliente;
+                        if (r.producto_id && r.lote) checkLote(lastRow.querySelector('input[name="lote[]"]'));
+                    });
+
+                    if (initialRow && tbody.rows.length > draft.rows.length) {
+                        initialRow.remove();
                     }
-                    if (r.lote) lastRow.querySelector('input[name="lote[]"]').value = r.lote;
-                    if (r.cantidad) lastRow.querySelector('input[name="cantidad[]"]').value = r.cantidad;
-                    if (r.fecha_ingreso) lastRow.querySelector('input[name="fecha_ingreso[]"]').value = r.fecha_ingreso;
-                    if (r.fecha_vencimiento) lastRow.querySelector('input[name="fecha_vencimiento[]"]').value = r.fecha_vencimiento;
-                    if (r.fecha_proxima_llegada) lastRow.querySelector('input[name="fecha_proxima_llegada[]"]').value = r.fecha_proxima_llegada;
-                    if (r.numero_documento_cliente) lastRow.querySelector('input[name="numero_documento_cliente[]"]').value = r.numero_documento_cliente;
-                });
+                }
             }
         }
+
+        // Inicializar componentes al cargar el documento
+        document.addEventListener('DOMContentLoaded', function() {
+            syncPanelesTransporte();
+
+            if (clienteIdInput.value) {
+                const selectedClient = clientes.find(c => c.id == clienteIdInput.value);
+                if (selectedClient) {
+                    clienteSearchInput.value = selectedClient.razon_social;
+                    filterProductsByClient(selectedClient.id);
+                }
+                const preselectedTercero = <?= json_encode($_POST['tercero_id'] ?? '') ?>;
+                actualizarTercerosPorCliente(clienteIdInput.value, preselectedTercero);
+            }
+        });
 
         // Escuchar cambios para autoguardado
         document.getElementById('stockForm').addEventListener('input', saveDraft);
         document.getElementById('stockForm').addEventListener('change', saveDraft);
+
+        // Si la carga fue procesada con éxito por el servidor, limpiar el borrador ahora
+        <?php if (!empty($success)): ?>
+            clearDraft();
+        <?php endif; ?>
+
+        // Keep-Alive de sesión cada 3 minutos para evitar que la sesión PHP expire mientras se cargan datos
+        setInterval(function() {
+            fetch('../ajax/keepalive.php', { method: 'GET', credentials: 'same-origin' })
+                .then(r => r.json())
+                .then(res => {
+                    if (res && res.logged_in === false) {
+                        if (!document.getElementById('sessionWarningAlert')) {
+                            const alertBox = document.createElement('div');
+                            alertBox.id = 'sessionWarningAlert';
+                            alertBox.className = 'alert alert-danger fixed-top m-3 shadow-lg d-flex justify-content-between align-items-center';
+                            alertBox.style.zIndex = '9999';
+                            alertBox.innerHTML = `
+                                <div>
+                                    <i class="bi bi-shield-exclamation fs-4 me-2"></i>
+                                    <strong>¡Atención! Tu sesión de usuario ha expirado.</strong>
+                                    <br><small>Tus datos están protegidos en este equipo. Abre otra pestaña para iniciar sesión y luego podrás guardar sin perder nada.</small>
+                                </div>
+                                <a href="../public/login.php" target="_blank" class="btn btn-danger btn-sm text-nowrap ms-3">
+                                    <i class="bi bi-box-arrow-in-right me-1"></i> Iniciar Sesión en otra pestaña
+                                </a>
+                            `;
+                            document.body.prepend(alertBox);
+                        }
+                    }
+                })
+                .catch(() => {});
+        }, 180000); // Cada 3 minutos
+
+        // Control estricto global: impedir caracteres no numéricos en cantidades
+        document.addEventListener('input', function(e) {
+            if (e.target && e.target.name === 'cantidad[]') {
+                e.target.value = e.target.value.replace(/[^0-9]/g, '');
+            }
+        });
+        document.addEventListener('keydown', function(e) {
+            if (e.target && e.target.name === 'cantidad[]') {
+                if (e.key === '.' || e.key === ',' || e.key === 'e' || e.key === 'E' || e.key === '-' || e.key === '+') {
+                    e.preventDefault();
+                }
+            }
+        });
 
         // Verificar borrador al iniciar
         setTimeout(checkAndPromptDraft, 300);

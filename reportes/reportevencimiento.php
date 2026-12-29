@@ -13,8 +13,6 @@ $where = [];
 $params = [];
 
 $where[] = "s.fecha_vencimiento IS NOT NULL";
-$where[] = "s.fecha_vencimiento >= ?";
-$params[] = $fecha_corte;
 $where[] = "s.fecha_vencimiento <= ?";
 $params[] = date('Y-m-d', strtotime("$fecha_corte +$dias_anticipacion days"));
 
@@ -36,18 +34,19 @@ SELECT
     l.codigo AS lugar,
     d.nombre AS deposito,
     s.lote,
-    s.fecha_vencimiento,    
+    s.fecha_vencimiento,
+    p.precio,
     SUM(
-        CASE 
+        CASE
             WHEN m.estado IN ('pendiente', 'revisado_operario', 'rechazado') THEN 0
-            WHEN m.tipo='entrada' THEN COALESCE(m.cantidad_revisada, m.cantidad) 
-            WHEN m.tipo='salida' THEN -COALESCE(m.cantidad_revisada, m.cantidad) 
+            WHEN m.tipo='entrada' THEN COALESCE(m.cantidad_revisada, m.cantidad)
+            WHEN m.tipo='salida' THEN -COALESCE(m.cantidad_revisada, m.cantidad)
             WHEN m.tipo='ajuste' AND m.observaciones LIKE '%(Ajuste -)%' THEN -COALESCE(m.cantidad_revisada, m.cantidad)
-            WHEN m.tipo='ajuste' THEN COALESCE(m.cantidad_revisada, m.cantidad) 
-            WHEN m.tipo='transferencia' AND m.observaciones LIKE '%Traslado Origen%' THEN -COALESCE(m.cantidad_revisada, m.cantidad)
-            WHEN m.tipo='transferencia' AND m.observaciones LIKE '%Traslado Destino%' THEN COALESCE(m.cantidad_revisada, m.cantidad)
-            ELSE 0 
-        END
+            WHEN m.tipo='ajuste' AND m.observaciones LIKE '%Conteo de inventario%' AND m.cantidad < 0 THEN -ABS(COALESCE(m.cantidad_revisada, m.cantidad))
+            WHEN m.tipo='ajuste' THEN COALESCE(m.cantidad_revisada, m.cantidad)
+            WHEN m.tipo='transferencia' AND (m.observaciones LIKE '%Salida de origen%' OR m.observaciones LIKE '%Traslado Origen%') THEN -COALESCE(m.cantidad_revisada, m.cantidad)
+            WHEN m.tipo='transferencia' AND (m.observaciones LIKE '%Entrada en destino%' OR m.observaciones LIKE '%Traslado Destino%') THEN COALESCE(m.cantidad_revisada, m.cantidad)
+            ELSE 0 END
     ) AS cantidad
 FROM movimientos_stock m
 LEFT JOIN stock s ON m.stock_id = s.id
@@ -88,33 +87,90 @@ foreach ($stocks as $s) {
         $vence_este_mes++;
     }
     
-    // Simular valor en riesgo (puedes ajustar esto según tu lógica de precios)
-    $valor_total_riesgo += $cantidad * 10; // Precio promedio estimado
+    $valor_total_riesgo += $cantidad * (float)($s['precio'] ?? 0);
 }
 
-// Exportar a Excel (CSV)
+require_once __DIR__.'/../includes/xlsx_helper.php';
+
+// Exportar a Excel (XLSX)
 if (isset($_GET['exportar']) && $stocks) {
-    header('Content-Type: text/csv; charset=utf-8');
-    header('Content-Disposition: attachment; filename=productos_proximos_a_vencer.csv');
-    $output = fopen('php://output', 'w');
-    fputcsv($output, [
-        'Cliente','Producto','Depósito','Lugar','Lote','Vencimiento','Cantidad','Días hasta vencer'
+    $xlsx = new SimpleXlsxBuilder('Vencimientos');
+    $xlsx->setColWidths([25, 32, 16, 14, 16, 16, 16, 16, 16, 18]);
+
+    // Título
+    $xlsx->addRow([
+        ['val' => 'MULTISTOCK WMS - CONTROL DE VENCIMIENTOS', 'style' => 1, 'type' => 's']
     ]);
+    $xlsx->addRow([]);
+
+    // Cabecera
+    $xlsx->addRow([
+        ['val' => 'Cliente', 'style' => 5, 'type' => 's'],
+        ['val' => 'Producto', 'style' => 5, 'type' => 's'],
+        ['val' => 'Depósito', 'style' => 4, 'type' => 's'],
+        ['val' => 'Ubicación', 'style' => 4, 'type' => 's'],
+        ['val' => 'Lote', 'style' => 4, 'type' => 's'],
+        ['val' => 'F. Vencimiento', 'style' => 4, 'type' => 's'],
+        ['val' => 'Cantidad', 'style' => 4, 'type' => 's'],
+        ['val' => 'Días Restantes', 'style' => 4, 'type' => 's'],
+        ['val' => 'Estado', 'style' => 4, 'type' => 's'],
+        ['val' => 'Valor en Riesgo ($)', 'style' => 4, 'type' => 's']
+    ]);
+
+    $total_cant = 0;
+    $total_riesgo = 0;
+
     foreach ($stocks as $s) {
-        $dias_restantes = (strtotime($s['fecha_vencimiento']) - strtotime($fecha_corte)) / 86400;
-        fputcsv($output, [
-            $s['cliente'] ?? '',
-            $s['producto'] ?? '',
-            $s['deposito'] ?? '',
-            $s['lugar'] ?? '',
-            $s['lote'] ?? '',
-            $s['fecha_vencimiento'] ?? '',
-            $s['cantidad'] ?? '',
-            floor($dias_restantes)
+        $dias_restantes = floor((strtotime($s['fecha_vencimiento']) - strtotime($fecha_corte)) / 86400);
+        $cantidad = (float)($s['cantidad'] ?? 0);
+        $precio = (float)($s['precio'] ?? 0);
+        $valor_riesgo = $cantidad * $precio;
+
+        $total_cant += $cantidad;
+        $total_riesgo += $valor_riesgo;
+
+        $estado_txt = 'Vigente';
+        if ($dias_restantes < 0) {
+            $estado_txt = 'Vencido (' . abs($dias_restantes) . ' d)';
+        } elseif ($dias_restantes == 0) {
+            $estado_txt = 'Vence HOY';
+        } elseif ($dias_restantes <= 7) {
+            $estado_txt = 'Crítico (' . $dias_restantes . ' d)';
+        } elseif ($dias_restantes <= 30) {
+            $estado_txt = 'Alerta (' . $dias_restantes . ' d)';
+        }
+
+        $f_venc = !empty($s['fecha_vencimiento']) ? date('d/m/Y', strtotime($s['fecha_vencimiento'])) : '—';
+
+        $xlsx->addRow([
+            ['val' => $s['cliente'] ?? '', 'style' => 7, 'type' => 's'],
+            ['val' => $s['producto'] ?? '', 'style' => 7, 'type' => 's'],
+            ['val' => $s['deposito'] ?? '', 'style' => 6, 'type' => 's'],
+            ['val' => $s['lugar'] ?? '', 'style' => 6, 'type' => 's'],
+            ['val' => $s['lote'] ?: '—', 'style' => 6, 'type' => 's'],
+            ['val' => $f_venc, 'style' => 6, 'type' => 's'],
+            ['val' => $cantidad, 'style' => 8, 'type' => 'n'],
+            ['val' => $dias_restantes, 'style' => 8, 'type' => 'n'],
+            ['val' => $estado_txt, 'style' => 6, 'type' => 's'],
+            ['val' => $valor_riesgo, 'style' => 10, 'type' => 'n']
         ]);
     }
-    fclose($output);
-    exit;
+
+    // Totales
+    $xlsx->addRow([
+        ['val' => '', 'style' => 11, 'type' => 's'],
+        ['val' => '', 'style' => 11, 'type' => 's'],
+        ['val' => '', 'style' => 11, 'type' => 's'],
+        ['val' => '', 'style' => 11, 'type' => 's'],
+        ['val' => '', 'style' => 11, 'type' => 's'],
+        ['val' => 'TOTALES:', 'style' => 11, 'type' => 's'],
+        ['val' => $total_cant, 'style' => 12, 'type' => 'n'],
+        ['val' => '—', 'style' => 15, 'type' => 's'],
+        ['val' => '—', 'style' => 15, 'type' => 's'],
+        ['val' => $total_riesgo, 'style' => 14, 'type' => 'n']
+    ]);
+
+    $xlsx->download('control_vencimientos_' . date('Ymd_His') . '.xlsx');
 }
 ?>
 <!DOCTYPE html>
@@ -356,6 +412,8 @@ if (isset($_GET['exportar']) && $stocks) {
     </style>
 </head>
 <body>
+<?php require_once __DIR__ . '/../includes/navbar.php'; render_navbar($pdo, 'reportes'); ?>
+
 <div class="container-fluid px-4 py-3">
     <!-- Header -->
     <div class="header-card p-4">
@@ -615,17 +673,6 @@ if (isset($_GET['exportar']) && $stocks) {
         </div>
     </div>
 
-    <div class="mt-4">
-        <div class="d-flex justify-content-between">
-            <a href="../public/dashboard.php" class="btn btn-primary-modern btn-modern">
-                <i class="bi bi-house-door me-2"></i> Ir al Dashboard
-            </a>
-            <a href="/stock/list.php" class="btn btn-outline-secondary btn-modern">
-                <i class="bi bi-arrow-left-circle me-2"></i>
-                Volver a stock
-            </a>
-        </div>
-    </div>
 </div>
 
 <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"></script>

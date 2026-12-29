@@ -3,6 +3,11 @@ require_once __DIR__.'/../config/db.php';
 require_once __DIR__.'/../includes/auth.php';
 require_once __DIR__.'/../includes/notificaciones.php';
 require_login();
+// El operador trabaja en su panel simplificado: no accede al dashboard general
+if ((int) ($_SESSION['rol_id'] ?? 0) === 1) {
+    header('Location: /operador/dashboard.php');
+    exit;
+}
 // Variables de contexto usando el nuevo sistema de permisos granulares
 $canManageStock    = can('stock.entrada.crear', $pdo);
 $canApproveStock   = can('stock.revision.supervisor', $pdo);
@@ -117,6 +122,9 @@ if ($canViewRemitos) {
                r.grupo_operacion,
                r.fecha_emision,
                r.estado,
+               r.fecha_entrega,
+               r.receptor_nombre,
+               u_ent.nombre AS usuario_entrega_nombre,
                COALESCE(c_mov.razon_social, c_tercero.razon_social, '—') AS cliente_nombre,
                m_info.tipo AS tipo_movimiento,
                m_info.total_items,
@@ -124,6 +132,7 @@ if ($canViewRemitos) {
         FROM remitos r
         LEFT JOIN terceros t ON r.tercero_id = t.id
         LEFT JOIN clientes c_tercero ON t.cliente_id = c_tercero.id
+        LEFT JOIN usuarios u_ent ON r.usuario_entrega_id = u_ent.id
         LEFT JOIN (
             SELECT grupo_operacion,
                    MAX(cliente_id) AS cliente_id,
@@ -146,6 +155,7 @@ if ($canViewRemitos) {
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="csrf-token" content="<?= htmlspecialchars(generate_csrf_token()) ?>">
     <title>Dashboard - Control de Stock</title>
     <!-- Bootstrap 5 -->
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css" rel="stylesheet">
@@ -331,116 +341,10 @@ if ($canViewRemitos) {
     </style>
 </head>
 <body>
+<?php require_once __DIR__ . '/../includes/navbar.php'; render_navbar($pdo, 'dashboard'); ?>
+
     <!-- Navbar -->
-    <nav class="navbar navbar-expand-lg navbar-dark mb-4">
-        <div class="container">
-            <a class="navbar-brand" href="dashboard.php">
-                <i class="bi bi-box-seam me-2"></i>MultiStock Pro
-            </a>
-            <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#mainNavbar">
-                <span class="navbar-toggler-icon"></span>
-            </button>
-            <div class="collapse navbar-collapse" id="mainNavbar">
-                <ul class="navbar-nav me-auto mb-2 mb-lg-0">
-                    <?php if ($isAdmin || $isSupervisor): ?>
-                    <!-- Operaciones -->
-                    <li class="nav-item dropdown">
-                        <a class="nav-link dropdown-toggle" href="#" id="navOperaciones" role="button" data-bs-toggle="dropdown">
-                            <i class="bi bi-cpu me-1"></i> Operaciones
-                        </a>
-                        <ul class="dropdown-menu">
-                            <li><a class="dropdown-item" href="../stock/entrada.php"><i class="bi bi-box-arrow-in-down me-2"></i> Nueva Entrada</a></li>
-                            <li><a class="dropdown-item" href="../stock/salida.php"><i class="bi bi-box-arrow-up me-2"></i> Nueva Salida</a></li>
-                            <li><hr class="dropdown-divider"></li>
-                            <li><a class="dropdown-item" href="../stock/pendientes_operario.php"><i class="bi bi-clipboard-check me-2"></i> Pendientes de Revisión</a></li>
-                            <li><a class="dropdown-item" href="../stock/pendientes_supervisor.php"><i class="bi bi-shield-check me-2"></i> Pendientes de Aprobación</a></li>
-                            <li><a class="dropdown-item" href="../stock/backorders.php"><i class="bi bi-hourglass-bottom me-2"></i>Gestionar Backorders</a></li>
-                            <li><a class="dropdown-item" href="../stock/rechazados_ajuste.php"><i class="bi bi-dash-circle me-2"></i>Rechazados</a></li>
-                            <?php if ($canViewRemitos): ?>
-                            <li><hr class="dropdown-divider"></li>
-                            <li><a class="dropdown-item" href="../remitos/list.php"><i class="bi bi-receipt me-2"></i> Gestión de Remitos</a></li>
-                            <?php endif; ?>
-                        </ul>
-                    </li>
-
-                    <!-- Maestros -->
-                    <li class="nav-item dropdown">
-                        <a class="nav-link dropdown-toggle" href="#" id="navMaestros" role="button" data-bs-toggle="dropdown">
-                            <i class="bi bi-archive me-1"></i> Maestros
-                        </a>
-                        <ul class="dropdown-menu">
-                            <li><a class="dropdown-item" href="../productos/list.php"><i class="bi bi-bag me-2"></i> Productos</a></li>
-                            <li><a class="dropdown-item" href="../clientes/list.php"><i class="bi bi-person-badge me-2"></i> Clientes</a></li>
-                            <li><a class="dropdown-item" href="../terceros/list.php"><i class="bi bi-truck me-2"></i> Terceros</a></li>
-                            <li><hr class="dropdown-divider"></li>
-                            <li><a class="dropdown-item" href="../marcas/list.php"><i class="bi bi-bookmark me-2"></i> Marcas</a></li>
-                            <li><a class="dropdown-item" href="../categorias/list.php"><i class="bi bi-grid me-2"></i> Categorías</a></li>
-                        </ul>
-                    </li>
-
-                    <!-- Almacén -->
-                    <li class="nav-item dropdown">
-                        <a class="nav-link dropdown-toggle" href="#" id="navAlmacen" role="button" data-bs-toggle="dropdown">
-                            <i class="bi bi-house-door me-1"></i> Almacén
-                        </a>
-                        <ul class="dropdown-menu">
-                            <li><a class="dropdown-item" href="../stock/list.php"><i class="bi bi-table me-2"></i> Consulta de Stock</a></li>
-                            <li><a class="dropdown-item" href="../depositos/list.php"><i class="bi bi-building me-2"></i> Depósitos</a></li>
-                            <li><a class="dropdown-item" href="../lugares/list.php"><i class="bi bi-geo-alt me-2"></i> Lugares</a></li>
-                        </ul>
-                    </li>
-
-                    <!-- Reportes -->
-                    <li class="nav-item dropdown">
-                        <a class="nav-link dropdown-toggle" href="#" id="navReportes" role="button" data-bs-toggle="dropdown">
-                            <i class="bi bi-bar-chart me-1"></i> Reportes
-                        </a>
-                        <ul class="dropdown-menu">
-                            <li><a class="dropdown-item" href="../reportes/reportemov.php"><i class="bi bi-activity me-2"></i> Movimientos</a></li>
-                            <li><a class="dropdown-item" href="../reportes/reportestock.php"><i class="bi bi-calendar2-week me-2"></i> Stock a una fecha</a></li>
-                            <li><a class="dropdown-item" href="../reportes/mayores.php"><i class="bi bi-journal-text"></i> Reporte Mayores</a></li>
-                            <li><a class="dropdown-item" href="../reportes/historial_revisiones.php"><i class="bi bi-person-check me-2"></i> Historial de Revisiones</a></li>
-                            <li><a class="dropdown-item" href="../reportes/reportevencimiento.php"><i class="bi bi-alarm me-2"></i> Próximos a vencer</a></li>
-                        </ul>
-                    </li>
-
-                    <?php if ($isAdmin): ?>
-                    <!-- Configuración -->
-                    <li class="nav-item dropdown">
-                        <a class="nav-link dropdown-toggle" href="#" id="navConfig" role="button" data-bs-toggle="dropdown">
-                            <i class="bi bi-gear me-1"></i> Configuración
-                        </a>
-                        <ul class="dropdown-menu">
-                            <li><a class="dropdown-item" href="../admin/configuracion.php"><i class="bi bi-sliders me-2"></i> Configuración General</a></li>
-                            <li><a class="dropdown-item" href="../usuarios/list.php"><i class="bi bi-person-lines-fill me-2"></i> Usuarios</a></li>
-                            <li><a class="dropdown-item" href="../admin/permisos.php"><i class="bi bi-shield-lock me-2"></i> Gestión de Permisos</a></li>
-                            <li><a class="dropdown-item" href="../admin/auditoria.php"><i class="bi bi-journal-text me-2"></i> Log de Auditoría</a></li>
-                            <li><a class="dropdown-item" href="../roles/list.php"><i class="bi bi-shield-check me-2"></i> Roles</a></li>
-                        </ul>
-                    </li>
-                    <?php endif; ?>
-                    <?php endif; ?>
-                </ul>
-                <ul class="navbar-nav ms-auto d-flex align-items-center">
-
-                    <!-- Notificaciones -->
-                    <li class="nav-item me-2">
-                        <a class="nav-link notification-bell" href="../notificaciones/historial.php" title="Ver Notificaciones">
-                            <i class="bi bi-bell-fill fs-5"></i>
-                            <?php if ($notificaciones_no_leidas > 0): ?>
-                                <span class="notification-count"><?= $notificaciones_no_leidas ?></span>
-                            <?php endif; ?>
-                        </a>
-                    </li>
-                    <li class="nav-item">
-                        <a class="nav-link" href="/public/logout.php">
-                            <i class="bi bi-box-arrow-right me-1"></i> Salir
-                        </a>
-                    </li>
-                </ul>
-            </div>
-        </div>
-    </nav>
+    
 
     <div class="container my-4 fade-in">
         <h1 class="page-title text-center mb-5">
@@ -655,11 +559,11 @@ if ($canViewRemitos) {
                                         </tr>
                                     <?php else: ?>
                                         <?php foreach($ultimos_remitos as $r): 
-                                            $badge_color = 'bg-secondary';
-                                            if ($r['estado'] === 'emitido') $badge_color = 'bg-success';
-                                            elseif ($r['estado'] === 'entregado') $badge_color = 'bg-info text-dark';
-                                            elseif ($r['estado'] === 'borrador') $badge_color = 'bg-warning text-dark';
-                                            elseif ($r['estado'] === 'anulado') $badge_color = 'bg-danger';
+                                            $badge_color = 'bg-secondary text-white';
+                                            if ($r['estado'] === 'emitido') $badge_color = 'bg-primary text-white';
+                                            elseif ($r['estado'] === 'entregado') $badge_color = 'bg-success text-white';
+                                            elseif ($r['estado'] === 'borrador') $badge_color = 'bg-secondary text-white';
+                                            elseif ($r['estado'] === 'anulado') $badge_color = 'bg-danger text-white';
                                             $grupo = $r['grupo_operacion'] ?? '';
                                         ?>
                                             <tr>
@@ -683,9 +587,17 @@ if ($canViewRemitos) {
                                                 <td class="fw-semibold"><?= htmlspecialchars($r['cliente_nombre']) ?></td>
                                                 <td><?= number_format($r['total_items'] ?? 0, 0) ?> ítems <small class="text-muted">(<?= number_format($r['total_unidades'] ?? 0, 0) ?> u.)</small></td>
                                                 <td>
-                                                    <span class="badge <?= $badge_color ?> rounded-pill px-3 py-2">
+                                                    <span class="badge <?= $badge_color ?> rounded-pill px-3 py-1">
                                                         <?= ucfirst($r['estado']) ?>
                                                     </span>
+                                                    <?php if ($r['estado'] === 'entregado' && !empty($r['fecha_entrega'])): ?>
+                                                        <br><small class="text-muted" style="font-size: 0.73rem;">
+                                                            <i class="bi bi-check-all text-success"></i> <?= date('d/m H:i', strtotime($r['fecha_entrega'])) ?>
+                                                            <?php if (!empty($r['usuario_entrega_nombre'])): ?>
+                                                                (<?= htmlspecialchars($r['usuario_entrega_nombre']) ?>)
+                                                            <?php endif; ?>
+                                                        </small>
+                                                    <?php endif; ?>
                                                 </td>
                                                 <td class="text-center">
                                                     <?php if (!empty($grupo)): ?>

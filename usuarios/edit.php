@@ -15,7 +15,11 @@ $stmt = $pdo->query("SELECT id, nombre FROM roles");
 $roles = $stmt->fetchAll();
 
 $error = "";
-if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && !validate_csrf_token($_POST['csrf_token'] ?? '')) {
+    $error = "Error de validación de seguridad (CSRF token inválido). Por favor reintente.";
+}
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && empty($error)) {
     $username = trim($_POST['username']);
     $nombre = trim($_POST['nombre']);
     $email = trim($_POST['email']);
@@ -47,6 +51,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     <link rel="stylesheet" href="../css/style.css">
 </head>
 <body>
+<?php require_once __DIR__ . '/../includes/navbar.php'; render_navbar($pdo, 'config'); ?>
+
     <div class="container">
         <div class="main-card">
             <!-- Header -->
@@ -93,6 +99,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     </div>
 
                     <form method="post" autocomplete="off">
+                        <input type="hidden" name="csrf_token" value="<?= generate_csrf_token() ?>">
                         <div class="mb-4">
                             <label for="username" class="form-label fw-bold">
                                 <i class="bi bi-at"></i>

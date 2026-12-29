@@ -1,13 +1,12 @@
 <?php
 /**
- * Exportador de Reporte de Mayores a Excel real (.xls)
+ * Exportador de Reporte de Mayores a Excel real (.xlsx)
  * Archivo: /exports/export_mayores_excel.php
- * 
- * Genera Excel verdadero usando formato BIFF (funciona siempre)
  */
 
 require_once __DIR__.'/../includes/auth.php';
 require_once __DIR__.'/../config/db.php';
+require_once __DIR__.'/../includes/xlsx_helper.php';
 require_permission('reportes.exportar', $pdo);
 
 // Verificar que se solicite exportación
@@ -77,13 +76,45 @@ LEFT JOIN usuarios u ON m.usuario_id = u.id
 LEFT JOIN remitos r ON m.grupo_operacion = r.grupo_operacion
 LEFT JOIN terceros t ON m.tercero_id = t.id
 WHERE " . implode(' AND ', $where) . "
-    AND (m.estado NOT IN ('pendiente', 'revisado_operario', 'rechazado') OR m.estado IS NULL)
+    AND (m.estado IS NULL OR m.estado NOT IN ('pendiente', 'revisado_operario', 'rechazado'))
 ORDER BY c.razon_social, p.descripcion, m.fecha ASC, m.id ASC
 ";
 
 $stmt = $pdo->prepare($sql);
 $stmt->execute($params);
-$movimientos = $stmt->fetchAll();
+$movimientos = $stmt->fetchAll(PDO::FETCH_ASSOC);
+
+// Saldo inicial: impacto canónico de movimientos aprobados anteriores a fecha_desde
+$where_inicial = ["m.fecha < ?", "(m.estado IS NULL OR m.estado NOT IN ('pendiente', 'revisado_operario', 'rechazado'))"];
+$params_inicial = [$fecha_desde . ' 00:00:00'];
+
+if (!empty($cliente_id)) {
+    $where_inicial[] = "m.cliente_id = ?";
+    $params_inicial[] = intval($cliente_id);
+}
+if (!empty($producto_id)) {
+    $where_inicial[] = "m.producto_id = ?";
+    $params_inicial[] = intval($producto_id);
+}
+
+$sql_saldo_inicial = "
+SELECT COALESCE(SUM(
+    CASE
+        WHEN m.tipo='entrada' THEN COALESCE(m.cantidad_revisada, m.cantidad)
+        WHEN m.tipo='salida' THEN -COALESCE(m.cantidad_revisada, m.cantidad)
+        WHEN m.tipo='ajuste' AND m.observaciones LIKE '%(Ajuste -)%' THEN -COALESCE(m.cantidad_revisada, m.cantidad)
+        WHEN m.tipo='ajuste' AND m.observaciones LIKE '%Conteo de inventario%' AND m.cantidad < 0 THEN -ABS(COALESCE(m.cantidad_revisada, m.cantidad))
+        WHEN m.tipo='ajuste' THEN COALESCE(m.cantidad_revisada, m.cantidad)
+        WHEN m.tipo='transferencia' AND (m.observaciones LIKE '%Salida de origen%' OR m.observaciones LIKE '%Traslado Origen%') THEN -COALESCE(m.cantidad_revisada, m.cantidad)
+        WHEN m.tipo='transferencia' AND (m.observaciones LIKE '%Entrada en destino%' OR m.observaciones LIKE '%Traslado Destino%') THEN COALESCE(m.cantidad_revisada, m.cantidad)
+        ELSE 0 END
+), 0) AS saldo_inicial
+FROM movimientos_stock m
+WHERE " . implode(' AND ', $where_inicial);
+
+$stmt_inicial = $pdo->prepare($sql_saldo_inicial);
+$stmt_inicial->execute($params_inicial);
+$saldo_inicial = (float)($stmt_inicial->fetchColumn() ?: 0);
 
 // Procesar datos
 $saldos = [];
@@ -101,8 +132,13 @@ foreach ($movimientos as $mov) {
     }
     
     $cantidad_efectiva = (float)($mov['cantidad_revisada'] ?? $mov['cantidad']);
-    if ($mov['tipo'] === 'ajuste' && strpos($mov['observaciones'], '(Ajuste -)') !== false) {
-        $cantidad_efectiva = -$cantidad_efectiva;
+    if ($mov['tipo'] === 'ajuste') {
+        $observaciones_ajuste = (string)($mov['observaciones'] ?? '');
+        if (strpos($observaciones_ajuste, '(Ajuste -)') !== false) {
+            $cantidad_efectiva = -$cantidad_efectiva;
+        } elseif (strpos($observaciones_ajuste, 'Conteo de inventario') !== false && (float)$mov['cantidad'] < 0) {
+            $cantidad_efectiva = -abs($cantidad_efectiva);
+        }
     }
     $volumen_unitario = (float)($mov['volumen_unitario'] ?? 0);
     $costo_unitario = (float)($mov['costo_unitario'] ?? 0);
@@ -126,25 +162,24 @@ foreach ($movimientos as $mov) {
             $saldos_volumen[$key] -= $volumen_salida;
             break;
         case 'transferencia':
-            if (strpos($mov['observaciones'], 'Traslado Destino') !== false) {
-                // Se comporta como entrada
-                $entrada = $cantidad_efectiva;
-                $volumen_entrada = $cantidad_efectiva * $volumen_unitario;
-                $saldos[$key] += $cantidad_efectiva;
-                $saldos_volumen[$key] += $volumen_entrada;
-            } else {
-                // Se comporta como salida (Traslado Origen)
+            $observaciones_transf = (string)($mov['observaciones'] ?? '');
+            if (strpos($observaciones_transf, 'Salida de origen') !== false || strpos($observaciones_transf, 'Traslado Origen') !== false) {
                 $salida = $cantidad_efectiva;
                 $volumen_salida = $cantidad_efectiva * $volumen_unitario;
                 $saldos[$key] -= $cantidad_efectiva;
                 $saldos_volumen[$key] -= $volumen_salida;
+            } elseif (strpos($observaciones_transf, 'Entrada en destino') !== false || strpos($observaciones_transf, 'Traslado Destino') !== false) {
+                $entrada = $cantidad_efectiva;
+                $volumen_entrada = $cantidad_efectiva * $volumen_unitario;
+                $saldos[$key] += $cantidad_efectiva;
+                $saldos_volumen[$key] += $volumen_entrada;
             }
             break;
         case 'ajuste':
-            if ($cantidad_efectiva >= 0) {
+            if ($cantidad_efectiva > 0) {
                 $entrada = $cantidad_efectiva;
                 $volumen_entrada = $cantidad_efectiva * $volumen_unitario;
-            } else {
+            } else if ($cantidad_efectiva < 0) {
                 $salida = abs($cantidad_efectiva);
                 $volumen_salida = abs($cantidad_efectiva) * $volumen_unitario;
             }
@@ -183,7 +218,7 @@ foreach ($movimientos as $mov) {
         'volumen_salida' => $volumen_salida,
         'volumen_saldo' => $saldos_volumen[$key],
         'costo_unitario' => $costo_unitario,
-        'costo_total' => $costo_unitario * $cantidad_efectiva,
+        'costo_total' => ($entrada - $salida) * $costo_unitario,
         'deposito' => $mov['deposito'],
         'lugar' => $mov['lugar_codigo'],
         'lote' => $mov['lote'] ?: '',
@@ -206,88 +241,111 @@ if (!empty($cliente_id)) {
 
 $filename = 'reporte_mayores_' . 
             ($filtros ? implode('_', $filtros) . '_' : '') .
-            date('Y-m-d_H-i-s') . '.csv';
+            date('Ymd_His') . '.xlsx';
 
-// Headers para CSV
-header('Content-Type: text/csv; charset=UTF-8');
-header('Content-Disposition: attachment; filename="' . $filename . '"');
-header('Cache-Control: max-age=0');
-
-$output = fopen('php://output', 'w');
-// Agregar BOM para que Excel reconozca correctamente el UTF-8 (acentos, etc.)
-fputs($output, "\xEF\xBB\xBF");
+$xlsx = new SimpleXlsxBuilder('Mayores');
+$xlsx->setColWidths([16, 14, 12, 25, 14, 30, 12, 22, 20, 12, 12, 12, 14, 14, 14, 14, 14, 14, 12, 14, 12, 25, 14]);
 
 // Encabezados
-fputcsv($output, [
-    'Fecha', 'Documento', 'Remito', 'Cliente', 'Cód. Producto', 'Descripción', 
-    'Tipo', 'Tercero', 'Condiciones', 'Entrada', 'Salida', 'Saldo', 
-    'Vol. Entrada', 'Vol. Salida', 'Vol. Saldo', 'Costo Unit.', 'Costo Total', 
-    'Depósito', 'Lugar', 'Lote', 'Estado', 'Observaciones', 'Usuario'
+$xlsx->addRow([
+    ['val' => 'Fecha', 'style' => 4, 'type' => 's'],
+    ['val' => 'Documento', 'style' => 4, 'type' => 's'],
+    ['val' => 'Remito', 'style' => 4, 'type' => 's'],
+    ['val' => 'Cliente', 'style' => 5, 'type' => 's'],
+    ['val' => 'Cód. Producto', 'style' => 4, 'type' => 's'],
+    ['val' => 'Descripción', 'style' => 5, 'type' => 's'],
+    ['val' => 'Tipo', 'style' => 4, 'type' => 's'],
+    ['val' => 'Tercero / Origen', 'style' => 5, 'type' => 's'],
+    ['val' => 'Condiciones', 'style' => 5, 'type' => 's'],
+    ['val' => 'Entrada', 'style' => 4, 'type' => 's'],
+    ['val' => 'Salida', 'style' => 4, 'type' => 's'],
+    ['val' => 'Saldo', 'style' => 4, 'type' => 's'],
+    ['val' => 'Vol. Entrada', 'style' => 4, 'type' => 's'],
+    ['val' => 'Vol. Salida', 'style' => 4, 'type' => 's'],
+    ['val' => 'Vol. Saldo', 'style' => 4, 'type' => 's'],
+    ['val' => 'Costo Unit.', 'style' => 4, 'type' => 's'],
+    ['val' => 'Costo Total', 'style' => 4, 'type' => 's'],
+    ['val' => 'Depósito', 'style' => 4, 'type' => 's'],
+    ['val' => 'Lugar', 'style' => 4, 'type' => 's'],
+    ['val' => 'Lote', 'style' => 4, 'type' => 's'],
+    ['val' => 'Estado', 'style' => 4, 'type' => 's'],
+    ['val' => 'Observaciones', 'style' => 5, 'type' => 's'],
+    ['val' => 'Usuario', 'style' => 4, 'type' => 's']
+]);
+
+// Primera fila: saldo inicial
+$xlsx->addRow([
+    ['val' => '', 'style' => 0, 'type' => 's'],
+    ['val' => '', 'style' => 0, 'type' => 's'],
+    ['val' => '', 'style' => 0, 'type' => 's'],
+    ['val' => 'SALDO INICIAL', 'style' => 3, 'type' => 's'],
+    ['val' => '', 'style' => 0, 'type' => 's'],
+    ['val' => '', 'style' => 0, 'type' => 's'],
+    ['val' => '', 'style' => 0, 'type' => 's'],
+    ['val' => '', 'style' => 0, 'type' => 's'],
+    ['val' => '', 'style' => 0, 'type' => 's'],
+    ['val' => '', 'style' => 0, 'type' => 's'],
+    ['val' => '', 'style' => 0, 'type' => 's'],
+    ['val' => $saldo_inicial, 'style' => 8, 'type' => 'n']
 ]);
 
 $cliente_actual = '';
-$totales_cliente = [
-    'entradas' => 0, 'salidas' => 0, 'vol_entradas' => 0, 'vol_salidas' => 0, 'costo_total' => 0
-];
-$totales_generales = [
-    'entradas' => 0, 'salidas' => 0, 'vol_entradas' => 0, 'vol_salidas' => 0, 'costo_total' => 0
-];
+$totales_cliente = ['entradas' => 0, 'salidas' => 0, 'vol_entradas' => 0, 'vol_salidas' => 0, 'costo_total' => 0];
+$totales_generales = ['entradas' => 0, 'salidas' => 0, 'vol_entradas' => 0, 'vol_salidas' => 0, 'costo_total' => 0];
 
 foreach ($datos_procesados as $fila) {
-    // Si cambió el cliente, escribir subtotal
     if ($cliente_actual !== '' && $cliente_actual !== $fila['cliente']) {
-        fputcsv($output, [
-            '', '', '', 'SUBTOTAL ' . $cliente_actual, '', '', '', '', '',
-            number_format($totales_cliente['entradas'], 2, '.', ''),
-            number_format($totales_cliente['salidas'], 2, '.', ''),
-            number_format($totales_cliente['entradas'] - $totales_cliente['salidas'], 2, '.', ''),
-            number_format($totales_cliente['vol_entradas'], 4, '.', ''),
-            number_format($totales_cliente['vol_salidas'], 4, '.', ''),
-            number_format($totales_cliente['vol_entradas'] - $totales_cliente['vol_salidas'], 4, '.', ''),
-            '',
-            number_format($totales_cliente['costo_total'], 2, '.', ''),
-            '', '', '', '', '', ''
+        $xlsx->addRow([
+            ['val' => '', 'style' => 11, 'type' => 's'],
+            ['val' => '', 'style' => 11, 'type' => 's'],
+            ['val' => '', 'style' => 11, 'type' => 's'],
+            ['val' => 'SUBTOTAL ' . $cliente_actual, 'style' => 11, 'type' => 's'],
+            ['val' => '', 'style' => 11, 'type' => 's'],
+            ['val' => '', 'style' => 11, 'type' => 's'],
+            ['val' => '', 'style' => 11, 'type' => 's'],
+            ['val' => '', 'style' => 11, 'type' => 's'],
+            ['val' => '', 'style' => 11, 'type' => 's'],
+            ['val' => $totales_cliente['entradas'], 'style' => 12, 'type' => 'n'],
+            ['val' => $totales_cliente['salidas'], 'style' => 12, 'type' => 'n'],
+            ['val' => $totales_cliente['entradas'] - $totales_cliente['salidas'], 'style' => 12, 'type' => 'n'],
+            ['val' => $totales_cliente['vol_entradas'], 'style' => 13, 'type' => 'n'],
+            ['val' => $totales_cliente['vol_salidas'], 'style' => 13, 'type' => 'n'],
+            ['val' => $totales_cliente['vol_entradas'] - $totales_cliente['vol_salidas'], 'style' => 13, 'type' => 'n'],
+            ['val' => '', 'style' => 11, 'type' => 's'],
+            ['val' => $totales_cliente['costo_total'], 'style' => 14, 'type' => 'n']
         ]);
-        
-        // Fila vacía separadora
-        fputcsv($output, []);
-        
-        // Resetear totales
-        $totales_cliente = [
-            'entradas' => 0, 'salidas' => 0, 'vol_entradas' => 0, 'vol_salidas' => 0, 'costo_total' => 0
-        ];
+        $xlsx->addRow([]);
+        $totales_cliente = ['entradas' => 0, 'salidas' => 0, 'vol_entradas' => 0, 'vol_salidas' => 0, 'costo_total' => 0];
     }
     
     $cliente_actual = $fila['cliente'];
-    
-    // Escribir fila de datos
-    fputcsv($output, [
-        date('d/m/Y H:i', strtotime($fila['fecha'])),
-        $fila['documento'],
-        $fila['remito'],
-        $fila['cliente'],
-        $fila['producto_codigo'],
-        $fila['producto_descripcion'],
-        $fila['tipo'],
-        $fila['tercero'],
-        $fila['condiciones_entrega'],
-        $fila['entrada'] > 0 ? number_format($fila['entrada'], 2, '.', '') : '',
-        $fila['salida'] > 0 ? number_format($fila['salida'], 2, '.', '') : '',
-        number_format($fila['saldo'], 2, '.', ''),
-        $fila['volumen_entrada'] > 0 ? number_format($fila['volumen_entrada'], 4, '.', '') : '',
-        $fila['volumen_salida'] > 0 ? number_format($fila['volumen_salida'], 4, '.', '') : '',
-        number_format($fila['volumen_saldo'], 4, '.', ''),
-        number_format($fila['costo_unitario'], 2, '.', ''),
-        number_format($fila['costo_total'], 2, '.', ''),
-        $fila['deposito'],
-        $fila['lugar'],
-        $fila['lote'],
-        $fila['estado'],
-        $fila['observaciones'],
-        $fila['usuario']
+
+    $xlsx->addRow([
+        ['val' => date('d/m/Y H:i', strtotime($fila['fecha'])), 'style' => 6, 'type' => 's'],
+        ['val' => $fila['documento'], 'style' => 6, 'type' => 's'],
+        ['val' => $fila['remito'], 'style' => 6, 'type' => 's'],
+        ['val' => $fila['cliente'], 'style' => 7, 'type' => 's'],
+        ['val' => $fila['producto_codigo'], 'style' => 6, 'type' => 's'],
+        ['val' => $fila['producto_descripcion'], 'style' => 7, 'type' => 's'],
+        ['val' => $fila['tipo'], 'style' => 6, 'type' => 's'],
+        ['val' => $fila['tercero'], 'style' => 7, 'type' => 's'],
+        ['val' => $fila['condiciones_entrega'], 'style' => 7, 'type' => 's'],
+        ['val' => $fila['entrada'] > 0 ? $fila['entrada'] : '', 'style' => 8, 'type' => $fila['entrada'] > 0 ? 'n' : 's'],
+        ['val' => $fila['salida'] > 0 ? $fila['salida'] : '', 'style' => 8, 'type' => $fila['salida'] > 0 ? 'n' : 's'],
+        ['val' => $fila['saldo'], 'style' => 8, 'type' => 'n'],
+        ['val' => $fila['volumen_entrada'] > 0 ? $fila['volumen_entrada'] : '', 'style' => 9, 'type' => $fila['volumen_entrada'] > 0 ? 'n' : 's'],
+        ['val' => $fila['volumen_salida'] > 0 ? $fila['volumen_salida'] : '', 'style' => 9, 'type' => $fila['volumen_salida'] > 0 ? 'n' : 's'],
+        ['val' => $fila['volumen_saldo'], 'style' => 9, 'type' => 'n'],
+        ['val' => $fila['costo_unitario'], 'style' => 10, 'type' => 'n'],
+        ['val' => $fila['costo_total'], 'style' => 10, 'type' => 'n'],
+        ['val' => $fila['deposito'], 'style' => 6, 'type' => 's'],
+        ['val' => $fila['lugar'], 'style' => 6, 'type' => 's'],
+        ['val' => $fila['lote'], 'style' => 6, 'type' => 's'],
+        ['val' => $fila['estado'], 'style' => 6, 'type' => 's'],
+        ['val' => $fila['observaciones'], 'style' => 7, 'type' => 's'],
+        ['val' => $fila['usuario'], 'style' => 6, 'type' => 's']
     ]);
-    
-    // Acumular totales
+
     $totales_cliente['entradas'] += $fila['entrada'];
     $totales_cliente['salidas'] += $fila['salida'];
     $totales_cliente['vol_entradas'] += $fila['volumen_entrada'];
@@ -301,38 +359,48 @@ foreach ($datos_procesados as $fila) {
     $totales_generales['costo_total'] += $fila['costo_total'];
 }
 
-// Último subtotal de cliente
 if ($cliente_actual !== '') {
-    fputcsv($output, [
-        '', '', '', 'SUBTOTAL ' . $cliente_actual, '', '', '', '', '',
-        number_format($totales_cliente['entradas'], 2, '.', ''),
-        number_format($totales_cliente['salidas'], 2, '.', ''),
-        number_format($totales_cliente['entradas'] - $totales_cliente['salidas'], 2, '.', ''),
-        number_format($totales_cliente['vol_entradas'], 4, '.', ''),
-        number_format($totales_cliente['vol_salidas'], 4, '.', ''),
-        number_format($totales_cliente['vol_entradas'] - $totales_cliente['vol_salidas'], 4, '.', ''),
-        '',
-        number_format($totales_cliente['costo_total'], 2, '.', ''),
-        '', '', '', '', '', ''
+    $xlsx->addRow([
+        ['val' => '', 'style' => 11, 'type' => 's'],
+        ['val' => '', 'style' => 11, 'type' => 's'],
+        ['val' => '', 'style' => 11, 'type' => 's'],
+        ['val' => 'SUBTOTAL ' . $cliente_actual, 'style' => 11, 'type' => 's'],
+        ['val' => '', 'style' => 11, 'type' => 's'],
+        ['val' => '', 'style' => 11, 'type' => 's'],
+        ['val' => '', 'style' => 11, 'type' => 's'],
+        ['val' => '', 'style' => 11, 'type' => 's'],
+        ['val' => '', 'style' => 11, 'type' => 's'],
+        ['val' => $totales_cliente['entradas'], 'style' => 12, 'type' => 'n'],
+        ['val' => $totales_cliente['salidas'], 'style' => 12, 'type' => 'n'],
+        ['val' => $totales_cliente['entradas'] - $totales_cliente['salidas'], 'style' => 12, 'type' => 'n'],
+        ['val' => $totales_cliente['vol_entradas'], 'style' => 13, 'type' => 'n'],
+        ['val' => $totales_cliente['vol_salidas'], 'style' => 13, 'type' => 'n'],
+        ['val' => $totales_cliente['vol_entradas'] - $totales_cliente['vol_salidas'], 'style' => 13, 'type' => 'n'],
+        ['val' => '', 'style' => 11, 'type' => 's'],
+        ['val' => $totales_cliente['costo_total'], 'style' => 14, 'type' => 'n']
     ]);
-    
-    // Fila vacía separadora
-    fputcsv($output, []);
+    $xlsx->addRow([]);
 }
 
-// Total general
-fputcsv($output, [
-    '', '', '', 'TOTAL GENERAL', '', '', '', '', '',
-    number_format($totales_generales['entradas'], 2, '.', ''),
-    number_format($totales_generales['salidas'], 2, '.', ''),
-    number_format($totales_generales['entradas'] - $totales_generales['salidas'], 2, '.', ''),
-    number_format($totales_generales['vol_entradas'], 4, '.', ''),
-    number_format($totales_generales['vol_salidas'], 4, '.', ''),
-    number_format($totales_generales['vol_entradas'] - $totales_generales['vol_salidas'], 4, '.', ''),
-    '',
-    number_format($totales_generales['costo_total'], 2, '.', ''),
-    '', '', '', '', '', ''
+// Total General
+$xlsx->addRow([
+    ['val' => '', 'style' => 11, 'type' => 's'],
+    ['val' => '', 'style' => 11, 'type' => 's'],
+    ['val' => '', 'style' => 11, 'type' => 's'],
+    ['val' => 'TOTAL GENERAL', 'style' => 11, 'type' => 's'],
+    ['val' => '', 'style' => 11, 'type' => 's'],
+    ['val' => '', 'style' => 11, 'type' => 's'],
+    ['val' => '', 'style' => 11, 'type' => 's'],
+    ['val' => '', 'style' => 11, 'type' => 's'],
+    ['val' => '', 'style' => 11, 'type' => 's'],
+    ['val' => $totales_generales['entradas'], 'style' => 12, 'type' => 'n'],
+    ['val' => $totales_generales['salidas'], 'style' => 12, 'type' => 'n'],
+    ['val' => $totales_generales['entradas'] - $totales_generales['salidas'], 'style' => 12, 'type' => 'n'],
+    ['val' => $totales_generales['vol_entradas'], 'style' => 13, 'type' => 'n'],
+    ['val' => $totales_generales['vol_salidas'], 'style' => 13, 'type' => 'n'],
+    ['val' => $totales_generales['vol_entradas'] - $totales_generales['vol_salidas'], 'style' => 13, 'type' => 'n'],
+    ['val' => '', 'style' => 11, 'type' => 's'],
+    ['val' => $totales_generales['costo_total'], 'style' => 14, 'type' => 'n']
 ]);
 
-fclose($output);
-exit;
+$xlsx->download($filename);

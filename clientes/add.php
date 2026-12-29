@@ -2,9 +2,15 @@
 require_once __DIR__.'/../includes/auth.php';
 require_once __DIR__.'/../config/db.php';
 require_login();
+require_permission('clientes.crear', $pdo);
 
 $error = "";
-if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && !validate_csrf_token($_POST['csrf_token'] ?? '')) {
+    $error = "Error de validación de seguridad (CSRF token inválido). Por favor reintente.";
+}
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && empty($error)) {
+    generate_csrf_token();
     $razon_social      = trim($_POST['razon_social']);
     $ruc               = trim($_POST['ruc']);
     $tipo              = trim($_POST['tipo']);
@@ -136,6 +142,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     </style>
 </head>
 <body>
+<?php require_once __DIR__ . '/../includes/navbar.php'; render_navbar($pdo, 'maestros'); ?>
+
 <div class="container">
     <div class="card">
         <div class="card-header">
@@ -149,6 +157,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 </div>
             <?php endif; ?>
             <form method="post" autocomplete="off">
+                <input type="hidden" name="csrf_token" value="<?= generate_csrf_token(); ?>">
                 <h5 class="section-title"><i class="bi bi-building me-2"></i>Datos de la Empresa</h5>
                 <div class="row g-3 mb-3">
                     <div class="col-md-8">

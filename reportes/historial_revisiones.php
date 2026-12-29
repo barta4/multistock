@@ -44,14 +44,15 @@ $sql = "
         m.cantidad_revisada,
         m.comentario_operario,
         m.fecha_revision_operario,
-        p.descripcion as producto_nombre,
-        c.razon_social as cliente_nombre,
+        COALESCE(p.descripcion, CONCAT('Producto #', COALESCE(m.producto_id, s.producto_id, 0))) as producto_nombre,
+        COALESCE(c.razon_social, 'Sin cliente') as cliente_nombre,
         u_creador.username as creador,
         u_revisor.username as revisor
     FROM movimientos_stock m
-    JOIN productos p ON m.producto_id = p.id
-    JOIN clientes c ON m.cliente_id = c.id
-    JOIN usuarios u_creador ON m.usuario_id = u_creador.id
+    LEFT JOIN stock s ON m.stock_id = s.id
+    LEFT JOIN productos p ON COALESCE(m.producto_id, s.producto_id) = p.id
+    LEFT JOIN clientes c ON COALESCE(m.cliente_id, s.cliente_id) = c.id
+    LEFT JOIN usuarios u_creador ON m.usuario_id = u_creador.id
     LEFT JOIN usuarios u_revisor ON m.revisor_operario_id = u_revisor.id
     WHERE m.revisor_operario_id IS NOT NULL
       AND m.fecha_revision_operario BETWEEN :fecha_desde AND :fecha_hasta_fin
@@ -93,6 +94,8 @@ try {
     <link href="../css/style.css" rel="stylesheet">
 </head>
 <body>
+<?php require_once __DIR__ . '/../includes/navbar.php'; render_navbar($pdo, 'reportes'); ?>
+
     <div class="container">
         <div class="main-card">
             <div class="header-section">
@@ -175,11 +178,6 @@ try {
                             <?php endif; ?>
                         </tbody>
                     </table>
-                </div>
-                <div class="mt-4 text-center">
-                    <a href="../public/dashboard.php" class="btn btn-secondary">
-                        <i class="bi bi-arrow-left-circle"></i> Volver al Dashboard
-                    </a>
                 </div>
             </div>
         </div>

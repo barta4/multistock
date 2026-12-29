@@ -1,52 +1,125 @@
 <?php
 require_once __DIR__.'/../includes/auth.php';
 require_once __DIR__.'/../config/db.php';
+require_once __DIR__.'/../includes/movimientos_helpers.php';
+require_once __DIR__.'/../includes/paginacion.php';
 require_login();
 
-$stmt = $pdo->query("
-    SELECT s.*,
-        p.descripcion AS producto,
-        c.razon_social AS cliente,
-        l.codigo AS lugar_codigo,
-        d.nombre AS deposito,
-        s.fecha_vencimiento,
-        s.lote,
-        s.cantidad,
-        -- Calcular salidas pendientes por lote
-        COALESCE((
-            SELECT SUM(COALESCE(m.cantidad_revisada, m.cantidad))
-            FROM movimientos_stock m
-            WHERE m.stock_id = s.id
-            AND m.tipo = 'salida'
-            AND m.estado IN ('pendiente', 'revisado_operario')
-        ), 0) AS salidas_pendientes,
-        -- Stock disponible real
-        s.cantidad - COALESCE((
-            SELECT SUM(COALESCE(m.cantidad_revisada, m.cantidad))
-            FROM movimientos_stock m
-            WHERE m.stock_id = s.id
-            AND m.tipo = 'salida'
-            AND m.estado IN ('pendiente', 'revisado_operario')
-        ), 0) AS stock_disponible
+// El operador consulta el stock desde su propio panel (sin menús de administración)
+if ((int) ($_SESSION['rol_id'] ?? 0) === 1) {
+    $qs = $_GET;
+    header('Location: /operador/consulta.php' . ($qs ? '?' . http_build_query($qs) : ''));
+    exit;
+}
+
+// Reservas pendientes con signo real (salidas, ajustes -, transferencias origen)
+$signo_reserva = movimientos_signo_sql('m');
+
+$clientes_filtro  = $pdo->query("SELECT id, razon_social, ruc, nombre_fantasia FROM clientes ORDER BY razon_social")->fetchAll(PDO::FETCH_ASSOC);
+$depositos_filtro = $pdo->query("SELECT id, nombre FROM depositos ORDER BY nombre")->fetchAll(PDO::FETCH_ASSOC);
+$lugares_filtro   = $pdo->query("SELECT l.id, l.codigo, l.deposito_id, d.nombre AS deposito FROM lugares l LEFT JOIN depositos d ON l.deposito_id = d.id ORDER BY d.nombre, l.codigo")->fetchAll(PDO::FETCH_ASSOC);
+
+$q           = trim($_GET['q'] ?? '');
+$f_cliente   = isset($_GET['cliente_id']) && ctype_digit((string)$_GET['cliente_id']) ? intval($_GET['cliente_id']) : 0;
+$f_deposito  = isset($_GET['deposito_id']) && ctype_digit((string)$_GET['deposito_id']) ? intval($_GET['deposito_id']) : 0;
+$f_lugar     = isset($_GET['lugar_id']) && ctype_digit((string)$_GET['lugar_id']) ? intval($_GET['lugar_id']) : 0;
+$f_venc      = trim($_GET['estado_venc'] ?? '');
+
+$conds = [];
+$params = [];
+if ($q !== '') {
+    $like = "%{$q}%";
+    $conds[] = "(p.descripcion LIKE ? OR p.codigo LIKE ? OR s.lote LIKE ? OR c.razon_social LIKE ? OR c.nombre_fantasia LIKE ? OR d.nombre LIKE ? OR l.codigo LIKE ?)";
+    array_push($params, $like, $like, $like, $like, $like, $like, $like);
+}
+if ($f_cliente > 0) {
+    $conds[] = "s.cliente_id = ?";
+    $params[] = $f_cliente;
+}
+if ($f_deposito > 0) {
+    $conds[] = "l.deposito_id = ?";
+    $params[] = $f_deposito;
+}
+if ($f_lugar > 0) {
+    $conds[] = "s.lugar_id = ?";
+    $params[] = $f_lugar;
+}
+$hoy_iso = date('Y-m-d');
+$prox_30_iso = date('Y-m-d', strtotime('+30 days'));
+if ($f_venc === 'vencido') {
+    $conds[] = "(s.fecha_vencimiento IS NOT NULL AND s.fecha_vencimiento < ?)";
+    $params[] = $hoy_iso;
+} elseif ($f_venc === 'proximo') {
+    $conds[] = "(s.fecha_vencimiento IS NOT NULL AND s.fecha_vencimiento >= ? AND s.fecha_vencimiento <= ?)";
+    $params[] = $hoy_iso;
+    $params[] = $prox_30_iso;
+} elseif ($f_venc === 'vigente') {
+    $conds[] = "(s.fecha_vencimiento IS NOT NULL AND s.fecha_vencimiento > ?)";
+    $params[] = $prox_30_iso;
+} elseif ($f_venc === 'sin_venc') {
+    $conds[] = "s.fecha_vencimiento IS NULL";
+}
+$where_sql = $conds ? ('WHERE ' . implode(' AND ', $conds)) : '';
+
+$sql_select = "SELECT s.*,
+    p.descripcion AS producto,
+    p.unidad AS producto_unidad,
+    c.razon_social AS cliente,
+    l.codigo AS lugar_codigo,
+    d.nombre AS deposito,
+    s.fecha_vencimiento,
+    s.lote,
+    s.cantidad,
+    -- Calcular salidas/reservas pendientes por lote (con signo real)
+    COALESCE((
+        SELECT SUM(COALESCE(m.cantidad_revisada, m.cantidad))
+        FROM movimientos_stock m
+        WHERE m.stock_id = s.id
+        AND m.estado IN ('pendiente', 'revisado_operario')
+        AND {$signo_reserva} = -1
+    ), 0) AS salidas_pendientes,
+    -- Stock disponible real
+    s.cantidad - COALESCE((
+        SELECT SUM(COALESCE(m.cantidad_revisada, m.cantidad))
+        FROM movimientos_stock m
+        WHERE m.stock_id = s.id
+        AND m.estado IN ('pendiente', 'revisado_operario')
+        AND {$signo_reserva} = -1
+    ), 0) AS stock_disponible";
+
+$sql_from_where = "FROM stock s
+    LEFT JOIN productos p ON s.producto_id = p.id
+    LEFT JOIN clientes c ON s.cliente_id = c.id
+    LEFT JOIN lugares l ON s.lugar_id = l.id
+    LEFT JOIN depositos d ON l.deposito_id = d.id
+    {$where_sql}
+    ORDER BY d.nombre, l.codigo, p.descripcion";
+
+$pag = paginar_query($pdo, $sql_select, $sql_from_where, $params, 25);
+
+// Estadísticas sobre el conjunto completo (sin límite ni paginación)
+$stmt_stats = $pdo->prepare("
+    SELECT s.cantidad, s.fecha_vencimiento, d.nombre AS deposito
     FROM stock s
     LEFT JOIN productos p ON s.producto_id = p.id
     LEFT JOIN clientes c ON s.cliente_id = c.id
     LEFT JOIN lugares l ON s.lugar_id = l.id
     LEFT JOIN depositos d ON l.deposito_id = d.id
-    ORDER BY d.nombre, l.codigo, p.descripcion
+    {$where_sql}
 ");
-$stock = $stmt->fetchAll();
+$stmt_stats->execute($params);
+$stock_stats = $stmt_stats->fetchAll();
 
 // Calcular estadísticas
-$total_items = count($stock);
-$total_quantity = array_sum(array_column($stock, 'cantidad'));
+$total_items = count($stock_stats);
+$total_quantity = array_sum(array_column($stock_stats, 'cantidad'));
 
 // Productos próximos a vencer (30 días)
 $proximos_vencer = 0;
 $productos_bajo_stock = 0;
 $fecha_limite = date('Y-m-d', strtotime('+30 days'));
 
-foreach ($stock as $item) {
+foreach ($stock_stats as $item) {
     if ($item['fecha_vencimiento'] && $item['fecha_vencimiento'] <= $fecha_limite) {
         $proximos_vencer++;
     }
@@ -57,7 +130,7 @@ foreach ($stock as $item) {
 
 // Agrupar por depósito para estadísticas
 $depositos = [];
-foreach ($stock as $item) {
+foreach ($stock_stats as $item) {
     $dep = $item['deposito'] ?? 'Sin depósito';
     if (!isset($depositos[$dep])) {
         $depositos[$dep] = 0;
@@ -338,6 +411,8 @@ foreach ($stock as $item) {
     </style>
 </head>
 <body>
+<?php require_once __DIR__ . '/../includes/navbar.php'; render_navbar($pdo, 'almacen'); ?>
+
 <div class="main-container">
     <!-- Header Section -->
     <div class="header-section">
@@ -346,9 +421,14 @@ foreach ($stock as $item) {
                 <i class="bi bi-clipboard-data"></i>
                 Control de Stock Actual
             </h1>
-            <a href="../clientes/list.php" class="btn btn-success">
-                <i class="bi bi-plus-circle"></i> Clientes
-            </a>
+            <div class="d-flex align-items-center gap-2">
+                <button type="button" class="btn btn-outline-light btn-sm rounded-pill px-3 shadow-sm" onclick="toggleStockFullscreen()" id="btnStockFullscreen">
+                    <i class="bi bi-arrows-fullscreen me-1"></i> <span id="btnStockFullscreenText">Pantalla Completa</span>
+                </button>
+                <a href="../clientes/list.php" class="btn btn-success">
+                    <i class="bi bi-plus-circle"></i> Clientes
+                </a>
+            </div>
         </div>
     </div>
 
@@ -384,10 +464,76 @@ foreach ($stock as $item) {
         </div>
     </div>
 
-    <!-- Search Box -->
-    <div class="search-box">
-        <input type="text" id="searchInput" class="search-input" placeholder="Buscar productos, clientes, depósitos...">
-        <i class="bi bi-search search-icon"></i>
+    <!-- Search & Quick Filters -->
+    <div class="bg-white p-3 rounded-4 shadow-sm border mb-4">
+        <form method="get" class="row g-2 align-items-end">
+            <div class="col-md-3">
+                <label class="form-label small text-muted mb-1">Buscar (Producto / Código / Lote)</label>
+                <input type="text" id="searchInput" name="q" value="<?= htmlspecialchars($q) ?>" class="form-control form-control-sm" placeholder="Texto, código o lote...">
+            </div>
+            <div class="col-md-3 position-relative">
+                <label class="form-label small text-muted mb-1">Empresa / Cliente</label>
+                <?php
+                    $cliente_sel_nombre = '';
+                    if ($f_cliente > 0) {
+                        foreach ($clientes_filtro as $cf) {
+                            if ((int)$cf['id'] === $f_cliente) {
+                                $cliente_sel_nombre = $cf['razon_social'];
+                                break;
+                            }
+                        }
+                    }
+                ?>
+                <div class="input-group input-group-sm">
+                    <input type="text" id="clienteSearchInput" class="form-control form-control-sm"
+                           value="<?= htmlspecialchars($cliente_sel_nombre) ?>"
+                           placeholder="Escribí para elegir empresa..." autocomplete="off">
+                    <?php if ($f_cliente > 0): ?>
+                        <button type="button" id="clearClienteBtn" class="btn btn-outline-secondary" title="Quitar empresa">&times;</button>
+                    <?php endif; ?>
+                </div>
+                <input type="hidden" name="cliente_id" id="clienteIdHidden" value="<?= $f_cliente > 0 ? $f_cliente : '' ?>">
+                <div id="clienteDropdown" class="list-group position-absolute w-100 shadow-lg" style="z-index: 1050; max-height: 240px; overflow-y: auto; display: none;"></div>
+            </div>
+            <div class="col-md-2">
+                <label class="form-label small text-muted mb-1">Depósito</label>
+                <select name="deposito_id" class="form-select form-select-sm">
+                    <option value="">Todos</option>
+                    <?php foreach ($depositos_filtro as $df): ?>
+                        <option value="<?= $df['id'] ?>" <?= $f_deposito == $df['id'] ? 'selected' : '' ?>><?= htmlspecialchars($df['nombre']) ?></option>
+                    <?php endforeach; ?>
+                </select>
+            </div>
+            <div class="col-md-2">
+                <label class="form-label small text-muted mb-1">Ubicación</label>
+                <select name="lugar_id" class="form-select form-select-sm">
+                    <option value="">Todas</option>
+                    <?php foreach ($lugares_filtro as $lf): ?>
+                        <option value="<?= $lf['id'] ?>" <?= $f_lugar == $lf['id'] ? 'selected' : '' ?>><?= htmlspecialchars(($lf['deposito'] ? $lf['deposito'] . ' - ' : '') . $lf['codigo']) ?></option>
+                    <?php endforeach; ?>
+                </select>
+            </div>
+            <div class="col-md-2">
+                <label class="form-label small text-muted mb-1">Vencimiento</label>
+                <select name="estado_venc" class="form-select form-select-sm">
+                    <option value="">Todos</option>
+                    <option value="vencido" <?= $f_venc === 'vencido' ? 'selected' : '' ?>>Vencidos</option>
+                    <option value="proximo" <?= $f_venc === 'proximo' ? 'selected' : '' ?>>Próximos 30 días</option>
+                    <option value="vigente" <?= $f_venc === 'vigente' ? 'selected' : '' ?>>Vigentes (&gt;30d)</option>
+                    <option value="sin_venc" <?= $f_venc === 'sin_venc' ? 'selected' : '' ?>>Sin vencimiento</option>
+                </select>
+            </div>
+            <div class="col-12 d-flex justify-content-end gap-2 mt-2">
+                <button type="submit" class="btn btn-primary btn-sm px-3">
+                    <i class="bi bi-funnel me-1"></i> Filtrar
+                </button>
+                <?php if ($q !== '' || $f_cliente > 0 || $f_deposito > 0 || $f_lugar > 0 || $f_venc !== ''): ?>
+                    <a href="list.php" class="btn btn-outline-secondary btn-sm">
+                        <i class="bi bi-x-lg me-1"></i> Limpiar
+                    </a>
+                <?php endif; ?>
+            </div>
+        </form>
     </div>
 
     <!-- Table Section -->
@@ -401,7 +547,7 @@ foreach ($stock as $item) {
                         <th>Cliente</th>
                         <th>Depósito</th>
                         <th>Lugar</th>
-                        <th>Stock Físico</th>
+                        <th>Saldo</th>
                         <th>Pendientes</th>
                         <th>Disponible</th>
                         <th>Ingreso</th>
@@ -411,7 +557,7 @@ foreach ($stock as $item) {
                     </tr>
                 </thead>
                 <tbody>
-                <?php foreach ($stock as $s): 
+                <?php foreach ($pag['datos'] as $s): 
                     $cantidad = $s['cantidad'] ?? 0;
                     $fecha_vencimiento = $s['fecha_vencimiento'];
                     $dias_para_vencer = null;
@@ -426,7 +572,14 @@ foreach ($stock as $item) {
                 ?>
                     <tr>
                         <td><strong><?= $s['id'] ?></strong></td>
-                        <td><?= htmlspecialchars($s['producto'] ?? '') ?></td>
+                        <td>
+                            <?= htmlspecialchars($s['producto'] ?? '') ?>
+                            <?php if (!empty($s['producto_unidad'])): ?>
+                                <span class="badge bg-light text-dark border ms-1" title="Unidad de presentación">
+                                    <?= htmlspecialchars($s['producto_unidad']) ?>
+                                </span>
+                            <?php endif; ?>
+                        </td>
                         <td><?= htmlspecialchars($s['cliente'] ?? '') ?></td>
                         <td><?= htmlspecialchars($s['deposito'] ?? '') ?></td>
                         <td>
@@ -489,7 +642,7 @@ foreach ($stock as $item) {
                         </td>
                     </tr>
                 <?php endforeach; ?>
-                <?php if (count($stock) === 0): ?>
+                <?php if ($pag['total'] === 0): ?>
                     <tr>
                         <td colspan="10" class="empty-state">
                             <i class="bi bi-inbox"></i>
@@ -501,12 +654,10 @@ foreach ($stock as $item) {
                 </tbody>
             </table>
         </div>
+        <?php render_paginacion($pag); ?>
     </div>
 
     <div class="mt-4 d-flex gap-2 flex-wrap">
-        <a href="../public/dashboard.php" class="btn btn-secondary">
-            <i class="bi bi-arrow-left-circle"></i> Volver al Dashboard
-        </a>
         <a href="/reportes/reportemov.php" class="btn btn-outline-primary">
             <i class="bi bi-graph-up-arrow"></i> Ver Movimientos
         </a>
@@ -515,6 +666,68 @@ foreach ($stock as $item) {
 
 <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"></script>
 <script>
+// Buscador autocompletado de Empresas / Clientes para filtrar Control de Stock
+const STOCK_CLIENTES = <?= json_encode($clientes_filtro, JSON_UNESCAPED_UNICODE) ?>;
+(function() {
+    const inp = document.getElementById('clienteSearchInput');
+    const hid = document.getElementById('clienteIdHidden');
+    const dd  = document.getElementById('clienteDropdown');
+    const clearBtn = document.getElementById('clearClienteBtn');
+    if (!inp || !hid || !dd) return;
+
+    function renderClientes(term) {
+        const q = term.trim().toLowerCase();
+        const matches = STOCK_CLIENTES.filter(c => {
+            if (!q) return true;
+            return (c.razon_social || '').toLowerCase().includes(q)
+                || (c.nombre_fantasia || '').toLowerCase().includes(q)
+                || (c.ruc || '').toLowerCase().includes(q);
+        }).slice(0, 20);
+
+        dd.innerHTML = '';
+        if (matches.length === 0) {
+            const empty = document.createElement('div');
+            empty.className = 'list-group-item text-muted small';
+            empty.textContent = 'No se encontraron empresas.';
+            dd.appendChild(empty);
+        } else {
+            matches.forEach(c => {
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = 'list-group-item list-group-item-action py-2 px-3 small';
+                const extra = c.ruc ? ` <span class="text-muted">(${c.ruc})</span>` : '';
+                btn.innerHTML = `<strong>${c.razon_social}</strong>${extra}`;
+                btn.addEventListener('click', () => {
+                    inp.value = c.razon_social;
+                    hid.value = c.id;
+                    dd.style.display = 'none';
+                    inp.form.submit();
+                });
+                dd.appendChild(btn);
+            });
+        }
+        dd.style.display = 'block';
+    }
+
+    inp.addEventListener('focus', () => renderClientes(inp.value));
+    inp.addEventListener('input', () => {
+        if (!inp.value.trim()) hid.value = '';
+        renderClientes(inp.value);
+    });
+    if (clearBtn) {
+        clearBtn.addEventListener('click', () => {
+            inp.value = '';
+            hid.value = '';
+            inp.form.submit();
+        });
+    }
+    document.addEventListener('click', (e) => {
+        if (!dd.contains(e.target) && e.target !== inp) {
+            dd.style.display = 'none';
+        }
+    });
+})();
+
 // Funcionalidad de búsqueda en tiempo real
 document.getElementById('searchInput').addEventListener('keyup', function() {
     const searchTerm = this.value.toLowerCase();
@@ -542,6 +755,33 @@ document.addEventListener('DOMContentLoaded', function() {
             card.style.transform = 'translateY(0)';
         }, index * 100);
     });
+});
+// Alternar pantalla completa
+function toggleStockFullscreen() {
+    const elem = document.documentElement;
+    const btnText = document.getElementById('btnStockFullscreenText');
+    if (!document.fullscreenElement && !document.webkitFullscreenElement) {
+        if (elem.requestFullscreen) {
+            elem.requestFullscreen();
+        } else if (elem.webkitRequestFullscreen) {
+            elem.webkitRequestFullscreen();
+        }
+        if (btnText) btnText.textContent = 'Salir Pantalla Completa';
+    } else {
+        if (document.exitFullscreen) {
+            document.exitFullscreen();
+        } else if (document.webkitExitFullscreen) {
+            document.webkitExitFullscreen();
+        }
+        if (btnText) btnText.textContent = 'Pantalla Completa';
+    }
+}
+
+document.addEventListener('fullscreenchange', function() {
+    const btnText = document.getElementById('btnStockFullscreenText');
+    if (!document.fullscreenElement) {
+        if (btnText) btnText.textContent = 'Pantalla Completa';
+    }
 });
 </script>
 </body>

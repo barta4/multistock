@@ -7,6 +7,9 @@ $error = '';
 $success = '';
 
 if ($autorizado && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['crear_rol'])) {
+    if (!validate_csrf_token($_POST['csrf_token'] ?? '')) {
+        $error = "Error de validación de seguridad (CSRF).";
+    } else {
     $nombre_rol = trim($_POST['nombre_rol']);
     if (empty($nombre_rol)) {
         $error = "El nombre del rol no puede estar vacío.";
@@ -26,6 +29,7 @@ if ($autorizado && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['crear_
                 $error = "Error al crear el rol.";
             }
         }
+    }
     }
 }
 
@@ -47,6 +51,8 @@ if ($autorizado) {
     <link rel="stylesheet" href="../css/style.css">
 </head>
 <body>
+<?php require_once __DIR__ . '/../includes/navbar.php'; render_navbar($pdo, 'config'); ?>
+
     <?php if (!$autorizado): ?>
         <!-- Modal de acceso denegado con overlay completo -->
         <div style="position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.7); z-index: 9999; display: flex; align-items: center; justify-content: center;">
@@ -76,13 +82,6 @@ if ($autorizado) {
                             Los roles de usuario solo pueden ser consultados por administradores del sistema. 
                             Si necesitas acceso, contacta con tu supervisor.
                         </p>
-                        
-                        <div style="text-align: center;">
-                            <a href="../public/dashboard.php" style="background: linear-gradient(135deg, #6b7280 0%, #4b5563 100%); color: white; text-decoration: none; padding: 1rem 2rem; border-radius: 10px; font-weight: 600; display: inline-flex; align-items: center; gap: 0.5rem; transition: all 0.3s ease;">
-                                <i class="bi bi-house"></i>
-                                Volver al Dashboard
-                            </a>
-                        </div>
                     </div>
                 </div>
             </div>
@@ -127,6 +126,7 @@ if ($autorizado) {
                         </div>
                         <div class="stat-card">
                             <form method="post" class="d-flex flex-column h-100">
+                                <input type="hidden" name="csrf_token" value="<?= generate_csrf_token(); ?>">
                                 <div class="stat-icon">
                                     <i class="bi bi-plus-circle"></i>
                                 </div>

@@ -1,7 +1,10 @@
 <?php
 require_once __DIR__.'/../includes/auth.php';
 require_once __DIR__.'/../config/db.php';
+require_once __DIR__.'/../includes/lotes_helpers.php';
 require_login();
+require_permission('productos.editar', $pdo);
+asegurar_esquema_lotes($pdo);
 
 $id = intval($_GET['id'] ?? 0);
 if ($id <= 0) {
@@ -22,7 +25,8 @@ if (!$producto) {
 $producto = array_merge([
     'codigo' => '', 'descripcion' => '', 'categoria_id' => null, 'marca_id' => null,
     'modelo' => '', 'referencia_fabrica' => '', 'volumen' => null, 'peso_kg' => null, 'unidad' => '',
-    'stock_minimo' => null, 'precio' => 0.0, 'observaciones' => '', 'cliente_id' => null
+    'stock_minimo' => null, 'controla_lote' => 0, 'controla_vencimiento' => 0,
+    'precio' => 0.0, 'observaciones' => '', 'cliente_id' => null
 ], $producto);
 
 $categorias = $pdo->query("SELECT id, nombre FROM categorias ORDER BY nombre")->fetchAll();
@@ -38,7 +42,12 @@ if ($producto['marca_id']) {
 }
 
 $error = "";
-if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && !validate_csrf_token($_POST['csrf_token'] ?? '')) {
+    $error = "Error de validación de seguridad (CSRF token inválido). Por favor reintente.";
+}
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && empty($error)) {
+    generate_csrf_token();
     $codigo              = trim($_POST['codigo']);
     $descripcion         = trim($_POST['descripcion']);
     $categoria_id        = $_POST['categoria_id'] ? intval($_POST['categoria_id']) : null;
@@ -48,6 +57,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $referencia_fabrica  = trim($_POST['referencia_fabrica']);
     $unidad              = trim($_POST['unidad']);
     $observaciones       = trim($_POST['observaciones']);
+    $controla_lote       = !empty($_POST['controla_lote']) ? 1 : 0;
+    $controla_vencimiento= !empty($_POST['controla_vencimiento']) ? 1 : 0;
 
     // Validaciones
     if (empty($codigo)) { $error .= "El código es obligatorio. "; }
@@ -128,12 +139,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $stmt = $pdo->prepare(
             "UPDATE productos SET
             codigo=?, descripcion=?, categoria_id=?, marca_id=?, modelo=?,
-            referencia_fabrica=?, volumen=?, peso_kg=?, unidad=?, stock_minimo=?, precio=?, observaciones=?, cliente_id=?
+            referencia_fabrica=?, volumen=?, peso_kg=?, unidad=?, stock_minimo=?,
+            controla_lote=?, controla_vencimiento=?, precio=?, observaciones=?, cliente_id=?
             WHERE id=?"
         );
         $stmt->execute([
             $codigo, $descripcion, $categoria_id, $marca_id_final, $modelo,
-            $referencia_fabrica, $volumen, $peso_kg, $unidad, $stock_minimo, $precio, $observaciones, $cliente_id,
+            $referencia_fabrica, $volumen, $peso_kg, $unidad, $stock_minimo,
+            $controla_lote, $controla_vencimiento, $precio, $observaciones, $cliente_id,
             $id
         ]);
         header("Location: list.php?status=updated");
@@ -151,6 +164,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $producto['peso_kg'] = $peso_kg; // Ya está validado o es el original
         $producto['unidad'] = $unidad;
         $producto['stock_minimo'] = $stock_minimo; // Ya está validado o es el original
+        $producto['controla_lote'] = $controla_lote;
+        $producto['controla_vencimiento'] = $controla_vencimiento;
         $producto['precio'] = $precio; // Ya está validado o es el original
         $producto['observaciones'] = $observaciones;
     }
@@ -298,6 +313,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     </style>
 </head>
 <body>
+<?php require_once __DIR__ . '/../includes/navbar.php'; render_navbar($pdo, 'maestros'); ?>
+
 <div class="container">
     <div class="card">
         <div class="card-header">
@@ -311,6 +328,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 </div>
             <?php endif; ?>
             <form method="post" autocomplete="off" id="editForm">
+                <input type="hidden" name="csrf_token" value="<?= generate_csrf_token(); ?>">
                 <div class="row g-3">
                     <div class="col-md-6">
                         <label class="form-label">
@@ -468,6 +486,23 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                                    required
                                    placeholder="0.00"
                                    value="<?= number_format($producto['precio'], 2, '.', '') ?>">
+                        </div>
+                    </div>
+                    <div class="col-md-6 d-flex align-items-end">
+                        <div class="p-3 border rounded-3 bg-light w-100">
+                            <div class="fw-semibold small text-secondary mb-2">
+                                <i class="bi bi-shield-check me-1"></i>Control obligatorio en recepción
+                            </div>
+                            <div class="d-flex gap-4 flex-wrap">
+                                <div class="form-check form-switch">
+                                    <input class="form-check-input" type="checkbox" id="controla_lote" name="controla_lote" value="1" <?= !empty($producto['controla_lote']) ? 'checked' : '' ?>>
+                                    <label class="form-check-label" for="controla_lote">Exigir Lote</label>
+                                </div>
+                                <div class="form-check form-switch">
+                                    <input class="form-check-input" type="checkbox" id="controla_vencimiento" name="controla_vencimiento" value="1" <?= !empty($producto['controla_vencimiento']) ? 'checked' : '' ?>>
+                                    <label class="form-check-label" for="controla_vencimiento">Exigir Vencimiento</label>
+                                </div>
+                            </div>
                         </div>
                     </div>
                     <div class="col-md-12">

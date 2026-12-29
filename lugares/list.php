@@ -25,6 +25,8 @@ $totalLugares = count($lugares);
     <link rel="stylesheet" href="../css/style.css">
 </head>
 <body>
+<?php require_once __DIR__ . '/../includes/navbar.php'; render_navbar($pdo, 'almacen'); ?>
+
     <div class="container">
         <div class="main-card">
             <!-- Header -->
@@ -152,14 +154,6 @@ $totalLugares = count($lugares);
                         </table>
                     </div>
                 <?php endif; ?>
-
-                <!-- Back Button -->
-                <div class="d-flex justify-content-center mt-4">
-                    <a href="../public/dashboard.php" class="btn btn-secondary btn-lg">
-                        <i class="bi bi-house"></i>
-                        Volver al Dashboard
-                    </a>
-                </div>
             </div>
         </div>
     </div>

@@ -2,6 +2,7 @@
 require_once __DIR__.'/../includes/auth.php';
 require_once __DIR__.'/../config/db.php';
 require_login();
+require_admin();
 
 $id = intval($_GET['id'] ?? 0);
 if ($id <= 0) { echo "ID inválido."; exit; }
@@ -14,7 +15,12 @@ if (!$marca) { echo "Marca no encontrada."; exit; }
 $marca = array_map(function($v){ return $v ?? ''; }, $marca);
 
 $error = "";
-if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && !validate_csrf_token($_POST['csrf_token'] ?? '')) {
+    $error = "Error de validación de seguridad (CSRF token inválido). Por favor reintente.";
+}
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && empty($error)) {
+    generate_csrf_token();
     $nombre = trim($_POST['nombre']);
     if (empty($nombre)) {
         $error = "El nombre es obligatorio.";
@@ -41,6 +47,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     <link rel="stylesheet" href="../css/style.css">
 </head>
 <body>
+<?php require_once __DIR__ . '/../includes/navbar.php'; render_navbar($pdo, 'maestros'); ?>
+
     <div class="container">
         <div class="main-card">
             <!-- Header -->
@@ -84,6 +92,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     </div>
 
                     <form method="post" autocomplete="off">
+                        <input type="hidden" name="csrf_token" value="<?= generate_csrf_token(); ?>">
                         <div class="mb-4">
                             <label for="nombre" class="form-label fw-bold">
                                 <i class="bi bi-tag"></i>

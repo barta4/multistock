@@ -1784,3 +1784,22 @@ body.pendientes-operario .pulse {
         right: 1rem;
     }
 }
+/* Badges compactos en tablas: no se deforman ni parten el texto */
+td .badge,
+td .badge-entrada,
+td .badge-salida,
+td .badge-ajuste,
+td .badge-transferencia {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    white-space: nowrap;
+    padding: 0.2rem 0.55rem;
+    font-size: 0.7rem;
+    line-height: 1.2;
+    letter-spacing: 0;
+}
+td .badge i { font-size: 0.9em; line-height: 1; }
+
+/* Evitar que las etiquetas cortas se partan en cualquier contenedor */
+.badge { white-space: nowrap; }

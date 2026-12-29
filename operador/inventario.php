@@ -9,51 +9,76 @@ $success = "";
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $usuario_id = $_SESSION['user_id'];
     $lugar_id = intval($_POST['lugar_id'] ?? 0);
-    
-    $productos_ids = $_POST['producto_id'] ?? [];
-    $cantidades_contadas = $_POST['cantidad_contada'] ?? [];
-    $cantidades_sistema = $_POST['cantidad_sistema'] ?? [];
 
-    if ($lugar_id <= 0 || empty($productos_ids)) {
-        $error = "Debe seleccionar una ubicación y contar al menos un producto.";
+    if (!validate_csrf_token($_POST['csrf_token'] ?? '')) {
+        $error = "Error de validación de seguridad (CSRF). Por favor reintente.";
     } else {
-        $pdo->beginTransaction();
-        try {
-            $grupo_operacion = date('Ymd_His') . '_AJUSTE_' . $usuario_id;
-            $ajustes_registrados = 0;
+        generate_csrf_token();
 
-            for ($i = 0; $i < count($productos_ids); $i++) {
-                $producto_id = intval($productos_ids[$i]);
-                $cantidad_contada = floatval($cantidades_contadas[$i] ?? -1);
-                $cantidad_sistema = floatval($cantidades_sistema[$i] ?? 0);
+        $productos_ids = $_POST['producto_id'] ?? [];
+        $cantidades_contadas = $_POST['cantidad_contada'] ?? [];
 
-                // Solo registrar si la cantidad contada es válida y diferente a la del sistema
-                if ($producto_id > 0 && $cantidad_contada >= 0 && $cantidad_contada != $cantidad_sistema) {
-                    $diferencia = $cantidad_contada - $cantidad_sistema;
+        if ($lugar_id <= 0 || empty($productos_ids)) {
+            $error = "Debe seleccionar una ubicación y contar al menos un producto.";
+        } else {
+            $pdo->beginTransaction();
+            try {
+                $grupo_operacion = date('Ymd_His') . '_AJUSTE_' . $usuario_id;
+                $ajustes_registrados = 0;
 
-                    $stmt_prod = $pdo->prepare("SELECT cliente_id FROM productos WHERE id = ?");
+                for ($i = 0; $i < count($productos_ids); $i++) {
+                    $producto_id = intval($productos_ids[$i]);
+                    $cantidad_contada = floatval($cantidades_contadas[$i] ?? -1);
+
+                    if ($producto_id <= 0 || $cantidad_contada < 0) continue;
+
+                    // Validar que el producto existe y pertenece a un cliente válido
+                    $stmt_prod = $pdo->prepare("
+                        SELECT p.cliente_id
+                        FROM productos p
+                        JOIN clientes c ON p.cliente_id = c.id
+                        WHERE p.id = ?
+                    ");
                     $stmt_prod->execute([$producto_id]);
                     $cliente_id = $stmt_prod->fetchColumn();
+                    if ($cliente_id === false) continue;
+
+                    // Stock del sistema SIEMPRE recalculado en el servidor
+                    // (físico actual del producto en la ubicación)
+                    $stmt_sys = $pdo->prepare("
+                        SELECT COALESCE(SUM(cantidad), 0) FROM stock
+                        WHERE producto_id = ? AND lugar_id = ?
+                    ");
+                    $stmt_sys->execute([$producto_id, $lugar_id]);
+                    $cantidad_sistema = floatval($stmt_sys->fetchColumn());
+
+                    // Comparación con tolerancia para evitar falsos positivos por redondeo
+                    if (abs($cantidad_contada - $cantidad_sistema) < 0.0001) continue;
+
+                    $diferencia = $cantidad_contada - $cantidad_sistema;
+                    $es_negativo = $diferencia < 0;
+                    $magnitud = abs($diferencia);
+                    $marcador = $es_negativo ? '(Ajuste -)' : '(Ajuste +)';
 
                     $stmt = $pdo->prepare(
-                        "INSERT INTO movimientos_stock (producto_id, cliente_id, lugar_id, tipo, cantidad, usuario_id, estado, fecha_creacion, grupo_operacion, observaciones) 
-                         VALUES (?, ?, ?, 'ajuste', ?, ?, 'pendiente', NOW(), ?, ?)"
+                        "INSERT INTO movimientos_stock (producto_id, cliente_id, lugar_id, tipo, cantidad, usuario_id, estado, fecha, fecha_creacion, grupo_operacion, observaciones)
+                         VALUES (?, ?, ?, 'ajuste', ?, ?, 'pendiente', NOW(), NOW(), ?, ?)"
                     );
-                    $observacion = "Conteo de inventario. Sistema: {$cantidad_sistema}, Contado: {$cantidad_contada}.";
-                    $stmt->execute([$producto_id, $cliente_id, $lugar_id, $diferencia, $usuario_id, $grupo_operacion, $observacion]);
+                    $observacion = "Conteo de inventario. Sistema: {$cantidad_sistema}, Contado: {$cantidad_contada}. {$marcador}";
+                    $stmt->execute([$producto_id, $cliente_id, $lugar_id, $magnitud, $usuario_id, $grupo_operacion, $observacion]);
                     $ajustes_registrados++;
                 }
-            }
 
-            $pdo->commit();
-            if ($ajustes_registrados > 0) {
-                $success = "¡Conteo finalizado! Se registraron {$ajustes_registrados} ajustes pendientes de aprobación.";
-            } else {
-                $success = "¡Conteo finalizado! No se encontraron discrepancias en el stock.";
+                $pdo->commit();
+                if ($ajustes_registrados > 0) {
+                    $success = "¡Conteo finalizado! Se registraron {$ajustes_registrados} ajustes pendientes de aprobación.";
+                } else {
+                    $success = "¡Conteo finalizado! No se encontraron discrepancias en el stock.";
+                }
+            } catch (Exception $e) {
+                $pdo->rollBack();
+                $error = "Error al registrar el conteo: " . $e->getMessage();
             }
-        } catch (Exception $e) {
-            $pdo->rollBack();
-            $error = "Error al registrar el conteo: " . $e->getMessage();
         }
     }
 }
@@ -91,8 +116,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 <div class="card p-4 text-center">
                     <h4 class="mb-3"><i class="bi bi-geo-alt-fill"></i> Paso 1: Escanear Ubicación</h4>
                     <div class="input-group input-group-lg">
-                        <input type="text" id="location-code-input" class="form-control" placeholder="Escanear código de ubicación...">
-                        <button class="btn btn-primary" type="button" id="scan-location-btn"><i class="bi bi-upc-scan"></i></button>
+                        <input type="text" id="location-code-input" class="form-control" placeholder="Escanear o escribir código de ubicación...">
+                        <button class="btn btn-success" type="button" id="validate-location-btn"><i class="bi bi-check-lg"></i> Validar</button>
+                        <button class="btn btn-primary" type="button" id="scan-location-btn" title="Escanear con cámara"><i class="bi bi-upc-scan"></i></button>
                     </div>
                     <div id="location-error" class="text-danger mt-2"></div>
                 </div>
@@ -112,6 +138,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
                 <form id="inventoryForm" method="POST">
                     <input type="hidden" id="lugar_id" name="lugar_id">
+                    <input type="hidden" name="csrf_token" value="<?= generate_csrf_token(); ?>">
                     <div class="table-responsive">
                         <table class="table table-mobile" id="inventoryTable">
                             <thead>
@@ -139,6 +166,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     <!-- Modal para el escáner -->
     <div class="modal fade" id="scannerModal" tabindex="-1"><div class="modal-dialog modal-dialog-centered"><div class="modal-content"><div class="modal-header"><h5 class="modal-title">Escanear Código</h5><button type="button" class="btn-close" data-bs-dismiss="modal"></button></div><div class="modal-body"><div id="reader-container"><div id="reader"></div></div><div id="scanner-status" class="text-center text-muted mt-2"></div></div></div></div></div>
 
+<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"></script>
 <script src="https://unpkg.com/html5-qrcode" type="text/javascript"></script>
 <script>
 document.addEventListener('DOMContentLoaded', function () {
@@ -146,6 +174,7 @@ document.addEventListener('DOMContentLoaded', function () {
     const locationStep = document.getElementById('location-step');
     const productsStep = document.getElementById('products-step');
     const locationInput = document.getElementById('location-code-input');
+    const validateLocationBtn = document.getElementById('validate-location-btn');
     const scanLocationBtn = document.getElementById('scan-location-btn');
     const changeLocationBtn = document.getElementById('change-location-btn');
     const lockedLocationName = document.getElementById('locked-location-name');
@@ -169,8 +198,19 @@ document.addEventListener('DOMContentLoaded', function () {
     });
 
     locationInput.addEventListener('change', () => {
-        validateLocation(locationInput.value);
+        validateLocation(locationInput.value.trim());
     });
+    locationInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+            e.preventDefault();
+            validateLocation(locationInput.value.trim());
+        }
+    });
+    if (validateLocationBtn) {
+        validateLocationBtn.addEventListener('click', () => {
+            validateLocation(locationInput.value.trim());
+        });
+    }
 
     changeLocationBtn.addEventListener('click', () => {
         locationStep.style.display = 'block';
@@ -194,6 +234,9 @@ document.addEventListener('DOMContentLoaded', function () {
                 } else {
                     locationError.textContent = 'Ubicación no encontrada. Intente de nuevo.';
                 }
+            })
+            .catch(() => {
+                locationError.textContent = 'Error de conexión al validar la ubicación.';
             });
     }
 
@@ -242,6 +285,12 @@ document.addEventListener('DOMContentLoaded', function () {
         });
         row.querySelector('.remove-row-btn').addEventListener('click', () => row.remove());
         productCodeInput.addEventListener('change', () => fetchProductStock(productCodeInput));
+        productCodeInput.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') {
+                e.preventDefault();
+                fetchProductStock(productCodeInput);
+            }
+        });
     }
 
     function fetchProductStock(input) {
@@ -256,6 +305,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 if (data.success && data.product) {
                     row.querySelector('.product-id').value = data.product.id;
                     row.querySelector('.product-info').textContent = data.product.descripcion;
+                    input.classList.remove('is-invalid');
                     input.classList.add('is-valid');
 
                     // Ahora, obtener el stock en la ubicación actual
@@ -266,22 +316,43 @@ document.addEventListener('DOMContentLoaded', function () {
                         .then(stockData => {
                             const stockSistema = stockData.success ? parseFloat(stockData.stock_fisico) : 0;
                             row.querySelector('input[name="cantidad_sistema[]"]').value = stockSistema.toFixed(3);
+                            if (stockSistema <= 0) {
+                                row.querySelector('.product-info').textContent = `${data.product.descripcion} (Sin stock en esta ubicación)`;
+                            }
                             row.querySelector('.quantity-input').focus();
                         });
                 } else {
+                    row.querySelector('.product-id').value = '';
+                    input.classList.remove('is-valid');
                     input.classList.add('is-invalid');
-                    row.querySelector('.product-info').textContent = 'Producto no encontrado';
+                    row.querySelector('.product-info').textContent = data.error || 'Producto no encontrado';
                 }
             });
     }
 
     // --- LÓGICA GENERAL DEL ESCÁNER ---
 
+    let lastScannedCode = '';
+    let lastScannedAt = 0;
+
     function onScanSuccess(decodedText, decodedResult) {
+        const cleanCode = (decodedText || '').trim();
+        if (!cleanCode) return;
+
+        const now = Date.now();
+        if (cleanCode === lastScannedCode && (now - lastScannedAt) < 1500) {
+            return;
+        }
+        lastScannedCode = cleanCode;
+        lastScannedAt = now;
+
         if (navigator.vibrate) navigator.vibrate(100);
-        
+        const readerContainer = document.getElementById('reader-container');
+        readerContainer.classList.add('scan-success');
+        setTimeout(() => readerContainer.classList.remove('scan-success'), 300);
+
         if (activeScannerInput) {
-            activeScannerInput.value = decodedText;
+            activeScannerInput.value = cleanCode;
             // Disparar evento 'change' para que se procese el código
             activeScannerInput.dispatchEvent(new Event('change'));
         }
@@ -291,7 +362,7 @@ document.addEventListener('DOMContentLoaded', function () {
         } else {
             // Modo continuo para productos
             const statusDiv = document.getElementById('scanner-status');
-            statusDiv.textContent = `Escaneado: ${decodedText}. Listo para el siguiente.`;
+            statusDiv.textContent = `Escaneado: ${cleanCode}. Listo para el siguiente.`;
             
             const currentRow = activeScannerInput.closest('tr');
             let nextRow = currentRow.nextElementSibling;
@@ -305,12 +376,50 @@ document.addEventListener('DOMContentLoaded', function () {
 
     const scannerModalEl = document.getElementById('scannerModal');
     scannerModalEl.addEventListener('shown.bs.modal', () => {
-        html5QrCode = new Html5Qrcode("reader");
-        html5QrCode.start({ facingMode: "environment" }, { fps: 10, qrbox: { width: 250, height: 250 } }, onScanSuccess, () => {});
+        const statusDiv = document.getElementById('scanner-status');
+        statusDiv.textContent = 'Apuntá el código de barras dentro del recuadro...';
+        lastScannedCode = '';
+        lastScannedAt = 0;
+
+        const formats = typeof Html5QrcodeSupportedFormats !== 'undefined'
+            ? [
+                Html5QrcodeSupportedFormats.CODE_128,
+                Html5QrcodeSupportedFormats.CODE_39,
+                Html5QrcodeSupportedFormats.EAN_13,
+                Html5QrcodeSupportedFormats.EAN_8,
+                Html5QrcodeSupportedFormats.ITF,
+                Html5QrcodeSupportedFormats.QR_CODE
+            ]
+            : undefined;
+
+        html5QrCode = new Html5Qrcode("reader", {
+            formatsToSupport: formats,
+            experimentalFeatures: { useBarCodeDetectorIfSupported: true },
+            verbose: false
+        });
+
+        const config = {
+            fps: 15,
+            qrbox: (viewfinderWidth, viewfinderHeight) => ({
+                width: Math.max(220, Math.min(340, Math.floor(viewfinderWidth * 0.88))),
+                height: Math.max(110, Math.min(180, Math.floor(viewfinderHeight * 0.45)))
+            }),
+            videoConstraints: {
+                facingMode: "environment",
+                width: { ideal: 1280 },
+                height: { ideal: 720 }
+            }
+        };
+
+        html5QrCode.start({ facingMode: "environment" }, config, onScanSuccess, () => {})
+            .catch(err => {
+                statusDiv.textContent = 'No se pudo iniciar la cámara: ' + (err && err.message ? err.message : err);
+            });
     });
     scannerModalEl.addEventListener('hidden.bs.modal', () => {
-        if (html5QrCode && html5QrCode.isScanning) {
-            html5QrCode.stop().catch(err => {});
+        if (html5QrCode) {
+            const stopPromise = html5QrCode.isScanning ? html5QrCode.stop() : Promise.resolve();
+            stopPromise.then(() => html5QrCode.clear()).catch(() => {});
         }
     });
 

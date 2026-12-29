@@ -5,8 +5,20 @@ require_once __DIR__.'/../includes/audit.php';
 require_permission('usuarios.eliminar', $pdo); // Solo admins pueden eliminar usuarios
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['id'])) {
-    $id = intval($_POST['id']);
     $is_ajax = isset($_POST['ajax']) && $_POST['ajax'] == '1';
+
+    if (!validate_csrf_token($_POST['csrf_token'] ?? '')) {
+        if ($is_ajax) {
+            header('Content-Type: application/json');
+            echo json_encode(['ok' => false, 'error' => 'Token CSRF inválido']);
+        } else {
+            http_response_code(403);
+            echo 'Token CSRF inválido.';
+        }
+        exit;
+    }
+
+    $id = intval($_POST['id']);
 
     if ($id > 0) {
         // No permitir eliminarse a sí mismo

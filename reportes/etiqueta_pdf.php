@@ -1,10 +1,8 @@
 <?php
-// --- INICIO SECCIÓN DE DEBUG ---
-// Habilitar la visualización de errores para depuración (desactivar en producción)
-ini_set('display_errors', 1);
-ini_set('display_startup_errors', 1);
+// Desactivar display_errors para no corromper la salida binaria del PDF
+ini_set('display_errors', 0);
+ini_set('display_startup_errors', 0);
 error_reporting(E_ALL);
-// --- FIN SECCIÓN DE DEBUG ---
 
 require_once __DIR__.'/../config/db.php';
 require_once __DIR__.'/../remitos/lib/Code128.php';
@@ -104,28 +102,51 @@ foreach ($ids as $id) {
     }
 
     // --- Dibujar la etiqueta en el PDF ---
+    $drawFitText = static function($pdfObj, float $w, float $h, string $text, float $startSize, float $minSize = 6.5) {
+        $str = iconv('UTF-8', 'ISO-8859-1//IGNORE', $text);
+        $size = $startSize;
+        $pdfObj->SetFontSize($size);
+        while ($pdfObj->GetStringWidth($str) > ($w - 2) && $size > $minSize) {
+            $size -= 0.5;
+            $pdfObj->SetFontSize($size);
+        }
+        if ($pdfObj->GetStringWidth($str) > ($w - 2)) {
+            while (strlen($str) > 3 && $pdfObj->GetStringWidth($str . '...') > ($w - 2)) {
+                $str = substr($str, 0, -1);
+            }
+            $str .= '...';
+        }
+        $pdfObj->Cell($w, $h, $str, 0, 1, 'C');
+    };
 
     // Línea 1 (Descripción principal)
-    $pdf->SetFont('Arial', 'B', 12);
-    $pdf->SetXY(3, 4); // Ajuste para mejor centrado vertical
-    $pdf->Cell($anchoEtiqueta - 6, 6, iconv('UTF-8', 'ISO-8859-1//IGNORE', $linea1), 0, 1, 'C');
+    $pdf->SetFont('Arial', 'B', 11);
+    $pdf->SetXY(3, 4);
+    $drawFitText($pdf, $anchoEtiqueta - 6, 6, (string)$linea1, 11.0, 6.5);
 
     // Línea 2 (Información secundaria)
-    $pdf->SetFont('Arial', '', 9);
-    $pdf->SetXY(3, 11);
-    $pdf->Cell($anchoEtiqueta - 6, 5, iconv('UTF-8', 'ISO-8859-1//IGNORE', $linea2), 0, 1, 'C');
+    $pdf->SetFont('Arial', '', 8.5);
+    $pdf->SetXY(3, 10.5);
+    $drawFitText($pdf, $anchoEtiqueta - 6, 5, (string)$linea2, 8.5, 6.0);
 
-    // Código de Barras
+    // Código de Barras (solo caracteres ASCII seguros para Code128)
     $anchoCodigo = 60;
     $altoCodigo = 12;
-    $x_codigo = ($anchoEtiqueta - $anchoCodigo) / 2; // Centrar el código
+    $x_codigo = ($anchoEtiqueta - $anchoCodigo) / 2;
     $y_codigo = 17;
-    $pdf->Code128($x_codigo, $y_codigo, $codigo_barra, $anchoCodigo, $altoCodigo);
+    $codigo_limpio = preg_replace('/[^\x20-\x7E]/', '', trim((string)$codigo_barra));
+    if ($codigo_limpio !== '') {
+        $pdf->Code128($x_codigo, $y_codigo, $codigo_limpio, $anchoCodigo, $altoCodigo);
+    } else {
+        $pdf->SetFont('Arial', 'I', 8);
+        $pdf->SetXY(3, $y_codigo + 3);
+        $pdf->Cell($anchoEtiqueta - 6, 6, '(Sin codigo para barras)', 0, 1, 'C');
+    }
 
     // Línea 3 (Texto del código de barras)
-    $pdf->SetFont('Arial', '', 10);
-    $pdf->SetXY(3, $y_codigo + $altoCodigo);
-    $pdf->Cell($anchoEtiqueta - 6, 6, $linea3, 0, 1, 'C');
+    $pdf->SetFont('Arial', '', 9.5);
+    $pdf->SetXY(3, $y_codigo + $altoCodigo + 0.5);
+    $drawFitText($pdf, $anchoEtiqueta - 6, 5.5, (string)$linea3, 9.5, 6.5);
 }
 
 $pdf->Output('I', 'etiquetas-'.$tipo.'.pdf');

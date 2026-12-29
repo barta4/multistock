@@ -199,9 +199,31 @@ function call_gemini_api($conversation_history) {
 }
 
 /**
+ * Permisos RBAC requeridos por herramienta de la API.
+ * El chatbot NUNCA debe poder hacer más que el usuario en la UI.
+ */
+function permiso_requerido_tool($tool_name) {
+    $mapa = [
+        'entrada_stock'       => 'stock.entrada.crear',
+        'retirar_stock'       => 'stock.salida.crear',
+        'aprobar_movimiento'  => 'stock.revision.supervisor',
+        'rechazar_movimiento' => 'stock.revision.supervisor',
+    ];
+    return $mapa[$tool_name] ?? null;
+}
+
+/**
  * Llama a la API local mcp_stock.php para ejecutar la acción.
  */
 function execute_local_api_tool($tool_name, $args) {
+    global $pdo;
+
+    // Control de permisos: el chat hereda los permisos del usuario
+    $permiso = permiso_requerido_tool($tool_name);
+    if ($permiso !== null && !can($permiso, $pdo)) {
+        return ['error' => "No tenés permiso para realizar esta acción (se requiere: {$permiso})."];
+    }
+
     $api_token = env('API_TOKEN_1');
     // CORRECCIÓN: Apuntar al endpoint correcto de la API.
     $api_url = 'https://' . $_SERVER['HTTP_HOST'] . '/api/mcp.php';
@@ -251,9 +273,25 @@ $candidate = $gemini_response['candidates'][0] ?? null;
 $function_call = $candidate['content']['parts'][0]['functionCall'] ?? null;
 
 if ($function_call) {
-    // Gemini quiere usar una herramienta
+    // Gemini quiere usar una herramienta -> validar permiso RBAC real del usuario en sesión
     $tool_name = $function_call['name'];
     $args = $function_call['args'];
+
+    $permisos_por_tool = [
+        'entrada_stock'             => 'stock.entrada.crear',
+        'retirar_stock'             => 'stock.salida.crear',
+        'ajustar_stock'             => 'stock.ajuste.crear',
+        'transferir_stock'          => 'stock.transferencia.crear',
+        'crear_tercero'             => 'terceros.crear',
+        'listar_productos'          => 'productos.ver',
+        'listar_clientes'           => 'clientes.ver',
+        'listar_terceros'           => 'terceros.ver',
+        'listar_remitos'            => 'remitos.ver',
+        'obtener_estado_movimiento' => 'stock.pendientes.ver',
+    ];
+    if (isset($permisos_por_tool[$tool_name]) && !can($permisos_por_tool[$tool_name], $pdo)) {
+        responder_al_chat("🔒 No tienes permiso ({$permisos_por_tool[$tool_name]}) para ejecutar esta acción.");
+    }
 
     $api_result = execute_local_api_tool($tool_name, $args);
 

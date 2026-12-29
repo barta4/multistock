@@ -29,6 +29,7 @@ $stmt = $pdo->query("
         m.tipo,
         SUM(m.cantidad) as cantidad_total,
         MIN(m.fecha_creacion) as fecha_operacion,
+        MIN(m.fecha) as fecha_movimiento,
         MIN(m.id) as primer_mov_id,
         GROUP_CONCAT(DISTINCT c.razon_social ORDER BY c.razon_social SEPARATOR ', ') as clientes,
         GROUP_CONCAT(DISTINCT CONCAT(d.nombre, ' - ', l.codigo) ORDER BY d.nombre, l.codigo SEPARATOR ', ') as lugares,
@@ -38,12 +39,13 @@ $stmt = $pdo->query("
         m.tercero_id,
         CONCAT(t.nombre, ' ', t.apellido) as tercero_nombre,
         MIN(m.fecha_proxima_llegada) as fecha_proxima_llegada_min,
-        MAX(m.fecha_vencimiento) as fecha_vencimiento_max,
+        MAX(COALESCE(m.fecha_vencimiento, s.fecha_vencimiento)) as fecha_vencimiento_max,
         GROUP_CONCAT(DISTINCT m.numero_documento_cliente ORDER BY m.numero_documento_cliente SEPARATOR ', ') as documentos_cliente
     FROM movimientos_stock m
-    LEFT JOIN productos p ON m.producto_id = p.id
-    LEFT JOIN clientes c ON m.cliente_id = c.id
-    LEFT JOIN lugares l ON m.lugar_id = l.id
+    LEFT JOIN stock s ON m.stock_id = s.id
+    LEFT JOIN productos p ON COALESCE(m.producto_id, s.producto_id) = p.id
+    LEFT JOIN clientes c ON COALESCE(m.cliente_id, s.cliente_id) = c.id
+    LEFT JOIN lugares l ON COALESCE(m.lugar_id, s.lugar_id) = l.id
     LEFT JOIN depositos d ON l.deposito_id = d.id
     LEFT JOIN usuarios u ON m.usuario_id = u.id
     LEFT JOIN terceros t ON m.tercero_id = t.id
@@ -60,6 +62,7 @@ $stmt = $pdo->query("
         m.tipo,
         m.cantidad as cantidad_total,
         m.fecha_creacion as fecha_operacion,
+        m.fecha as fecha_movimiento,
         m.id as primer_mov_id,
         c.razon_social as clientes,
         CONCAT(d.nombre, ' - ', l.codigo) as lugares,
@@ -69,12 +72,13 @@ $stmt = $pdo->query("
         m.tercero_id,
         CONCAT(t.nombre, ' ', t.apellido) as tercero_nombre,
         m.fecha_proxima_llegada as fecha_proxima_llegada_min,
-        m.fecha_vencimiento as fecha_vencimiento_max,
+        COALESCE(m.fecha_vencimiento, s.fecha_vencimiento) as fecha_vencimiento_max,
         m.numero_documento_cliente as documentos_cliente
     FROM movimientos_stock m
-    LEFT JOIN productos p ON m.producto_id = p.id
-    LEFT JOIN clientes c ON m.cliente_id = c.id
-    LEFT JOIN lugares l ON m.lugar_id = l.id
+    LEFT JOIN stock s ON m.stock_id = s.id
+    LEFT JOIN productos p ON COALESCE(m.producto_id, s.producto_id) = p.id
+    LEFT JOIN clientes c ON COALESCE(m.cliente_id, s.cliente_id) = c.id
+    LEFT JOIN lugares l ON COALESCE(m.lugar_id, s.lugar_id) = l.id
     LEFT JOIN depositos d ON l.deposito_id = d.id
     LEFT JOIN usuarios u ON m.usuario_id = u.id
     LEFT JOIN terceros t ON m.tercero_id = t.id
@@ -163,6 +167,8 @@ function formatDate($fecha) {
     <link href="../css/pendientes.css" rel="stylesheet">
 </head>
 <body>
+<?php require_once __DIR__ . '/../includes/navbar.php'; render_navbar($pdo, 'operaciones'); ?>
+
     <div class="background-pattern"></div>
     
     <div class="container">
@@ -177,6 +183,12 @@ function formatDate($fecha) {
                     <div class="alert alert-success">
                         <i class="bi bi-check-circle-fill me-2"></i>
                         ¡Revisión registrada correctamente! El movimiento ha sido enviado al supervisor para aprobación final.
+                    </div>
+                <?php endif; ?>
+                <?php if(isset($_GET['ok_anulado'])): ?>
+                    <div class="alert alert-warning">
+                        <i class="bi bi-x-circle-fill me-2"></i>
+                        ¡Operación anulada correctamente! El remito ha sido cancelado y el stock reservado quedó liberado.
                     </div>
                 <?php endif; ?>
 
@@ -302,7 +314,7 @@ function formatDate($fecha) {
                                     <div class="operacion-info">
                                         <div class="operacion-title">
                                             <div class="d-flex justify-content-between align-items-center w-100">
-                                            <span class="cliente-name"><?= htmlspecialchars($operacion['clientes'], ENT_QUOTES, 'UTF-8') ?></span>
+                                            <span class="cliente-name"><?= htmlspecialchars($operacion['clientes'] ?: 'Sin cliente', ENT_QUOTES, 'UTF-8') ?></span>
                                             <span class="badge badge-<?= $operacion['tipo'] ?>">
                                                 <i class="bi bi-<?= $operacion['tipo'] == 'entrada' ? 'box-arrow-in-down' : ($operacion['tipo'] == 'salida' ? 'box-arrow-up' : 'arrow-repeat') ?>"></i>
                                                 <?= strtoupper($operacion['tipo']) ?>
@@ -351,7 +363,8 @@ function formatDate($fecha) {
                                         </div>
 
                                         <div class="operacion-meta">
-                                            <strong>Fecha:</strong> <?= date('d/m/Y H:i', strtotime($operacion['fecha_operacion'])) ?> | 
+                                            <strong>Fecha del movimiento:</strong> <?= !empty($operacion['fecha_movimiento']) ? date('d/m/Y', strtotime($operacion['fecha_movimiento'])) : '—' ?> | 
+                                            <strong>Cargado:</strong> <?= date('d/m/Y H:i', strtotime($operacion['fecha_operacion'])) ?> | 
                                             <strong>Usuario:</strong> <?= htmlspecialchars($operacion['usuario_nombre'] ?? 'N/A', ENT_QUOTES, 'UTF-8') ?><br>
                                             <?php if($operacion['grupo_operacion']): ?>
                                                 <strong>ID Grupo:</strong> <code><?= htmlspecialchars($operacion['grupo_operacion'], ENT_QUOTES, 'UTF-8') ?></code>

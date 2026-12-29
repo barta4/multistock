@@ -1,10 +1,17 @@
 <?php
 require_once __DIR__.'/../includes/auth.php';
+require_once __DIR__.'/../includes/paginacion.php';
 require_login();
 $canViewRemitos = can('remitos.ver', $pdo);
 
-$stmt = $pdo->query("SELECT * FROM clientes ORDER BY razon_social");
-$clientes = $stmt->fetchAll();
+$q = trim($_GET['q'] ?? '');
+$where_sql = '';
+$params = [];
+if ($q !== '') {
+    $where_sql = "WHERE (razon_social LIKE ? OR ruc LIKE ? OR nombre_fantasia LIKE ?)";
+    $params = ["%{$q}%", "%{$q}%", "%{$q}%"];
+}
+$pag = paginar_query($pdo, "SELECT *", "clientes {$where_sql} ORDER BY razon_social", $params, 20);
 ?>
 <!DOCTYPE html>
 <html>
@@ -425,28 +432,10 @@ $clientes = $stmt->fetchAll();
     </style>
 </head>
 <body>
+<?php require_once __DIR__ . '/../includes/navbar.php'; render_navbar($pdo, 'maestros'); ?>
+
 <!-- Menú principal superior -->
-<nav class="navbar navbar-expand-lg navbar-modern mb-4">
-    <div class="container-fluid">
-        <a class="navbar-brand d-flex align-items-center gap-2" href="/public/dashboard.php">
-            <i class="bi bi-box-seam fs-3"></i>
-            <span>MultiStock Pro</span>
-        </a>
-        <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#menuPrincipal">
-            <span class="navbar-toggler-icon"></span>
-        </button>
-        <div class="collapse navbar-collapse" id="menuPrincipal">
-            <ul class="navbar-nav ms-auto mb-2 mb-lg-0">
-                <li class="nav-item"><a class="nav-link" href="/public/dashboard.php"><i class="bi bi-house-door"></i> Dashboard</a></li>
-                <li class="nav-item"><a class="nav-link active" href="/clientes/list.php"><i class="bi bi-people"></i> Clientes</a></li>
-                <?php if ($canViewRemitos): ?>
-                <li class="nav-item"><a class="nav-link" href="/remitos/list.php"><i class="bi bi-receipt"></i> Remitos</a></li>
-                <?php endif; ?>
-                <li class="nav-item"><a class="nav-link" href="/public/logout.php"><i class="bi bi-box-arrow-right"></i> Salir</a></li>
-            </ul>
-        </div>
-    </div>
-</nav>
+
 
 <div class="container-fluid" style="max-width:1600px; padding: 0 2rem;">
     <!-- Header de la página -->
@@ -464,7 +453,7 @@ $clientes = $stmt->fetchAll();
         <div class="mt-3">
             <p class="text-muted mb-0">
                 <i class="bi bi-info-circle me-2"></i>
-                Total de clientes registrados: <strong><?= count($clientes) ?></strong>
+                Total de clientes registrados: <strong><?= $pag['total'] ?></strong>
             </p>
         </div>
     </div>
@@ -476,6 +465,18 @@ $clientes = $stmt->fetchAll();
             Lista de Clientes
         </div>
         
+        <div class="px-3 pt-3">
+            <form method="get" class="d-flex gap-2">
+                <input type="text" name="q" value="<?= htmlspecialchars($_GET['q'] ?? '') ?>" class="form-control" placeholder="Buscar cliente...">
+                <button type="submit" class="btn btn-primary">
+                    <i class="bi bi-search me-1"></i> Buscar
+                </button>
+                <?php if (($_GET['q'] ?? '') !== ''): ?>
+                    <a href="list.php" class="btn btn-outline-secondary">Limpiar</a>
+                <?php endif; ?>
+            </form>
+        </div>
+
         <div class="table-responsive">
             <table class="table modern-table align-middle" id="tablaClientes">
                 <thead>
@@ -494,7 +495,7 @@ $clientes = $stmt->fetchAll();
                     </tr>
                 </thead>
                 <tbody>
-                <?php foreach ($clientes as $c): ?>
+                <?php foreach ($pag['datos'] as $c): ?>
                     <tr id="cliente-<?= $c['id'] ?>"
                         class="clickable-row"
                         data-href="cliente.php?cliente_id=<?= $c['id'] ?>">
@@ -576,14 +577,7 @@ $clientes = $stmt->fetchAll();
                 </tbody>
             </table>
         </div>
-    </div>
-
-    <!-- Botón volver -->
-    <div class="mt-4">
-        <a href="../public/dashboard.php" class="btn-back">
-            <i class="bi bi-arrow-left-circle"></i> 
-            Volver al Dashboard
-        </a>
+        <?php render_paginacion($pag); ?>
     </div>
 </div>
 

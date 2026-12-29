@@ -19,6 +19,10 @@ try {
 
     require_login();
 
+    if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
+        responder_con_error('Método no permitido.', 403);
+    }
+
     $usuario_id = $_SESSION['user_id'] ?? 0;
     if ($usuario_id <= 0) {
         responder_con_error('ID de usuario no válido en la sesión.', 401);
@@ -30,6 +34,11 @@ try {
 
     if (json_last_error() !== JSON_ERROR_NONE) {
         responder_con_error('JSON inválido.', 400);
+    }
+
+    // Validar CSRF
+    if (!validate_csrf_token($data['csrf_token'] ?? '')) {
+        responder_con_error('Token CSRF inválido.', 403);
     }
 
     $notif_id = $data['id'] ?? null;
